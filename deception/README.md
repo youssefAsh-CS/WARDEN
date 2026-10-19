@@ -1,0 +1,1 @@
+Adaptive honeypots and honeytokens that change services, banners, and credentials based on attacker behavior.

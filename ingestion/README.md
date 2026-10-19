@@ -1,0 +1,1 @@
+Collects network and security telemetry and converts it into a unified event format (ECS).

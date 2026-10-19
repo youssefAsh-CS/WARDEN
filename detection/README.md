@@ -1,0 +1,1 @@
+SIEM detection rules that turn stored events into alerts.

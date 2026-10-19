@@ -1,0 +1,1 @@
+The Alert Gate: dedupes and groups alerts into cases, keeps only allowlisted fields, truncates and redacts values, and labels event content as untrusted.

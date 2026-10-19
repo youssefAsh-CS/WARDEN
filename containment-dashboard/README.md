@@ -1,0 +1,1 @@
+Recommends containment actions from an allowlist, and the SOC dashboard where analysts review, edit, approve, or reject them.

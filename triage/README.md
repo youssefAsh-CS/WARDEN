@@ -1,0 +1,1 @@
+Alert-driven LLM triage: summarizes incidents, extracts evidence, estimates priority, and maps findings to MITRE ATT&CK, using only bounded read-only queries.
