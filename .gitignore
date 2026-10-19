@@ -218,3 +218,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# WARDEN project
+
+# Datasets and network captures
+data/
+*.pcap
+*.pcapng
+*.csv
+
+# Elastic / Docker volumes (add when created)
