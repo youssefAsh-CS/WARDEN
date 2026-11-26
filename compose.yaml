@@ -1,0 +1,24 @@
+name: warden
+services:
+  cowrie:
+    image: cowrie/cowrie@sha256:115ed9b682dce64a112d6185dcd64c94969599e5b63f13c3e85927a9b2f0292f
+    restart: unless-stopped
+    networks: [honeypot-lab]
+    volumes:
+      - ./infra/cowrie/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./infra/cowrie/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - cowrie-state:/cowrie/cowrie-git/var
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  test-client:
+    build: ./infra/ssh-client
+    profiles: [test]
+    networks: [honeypot-lab]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    command: [ssh, -o, StrictHostKeyChecking=accept-new, -o, PreferredAuthentications=password, -p, '2222', labuser@cowrie]
+networks:
+  honeypot-lab:
+    internal: true
+volumes:
+  cowrie-state:
