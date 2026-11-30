@@ -1,0 +1,76 @@
+name: ${COMPOSE_PROJECT_NAME:-warden-deception}
+services:
+  cowrie:
+    # Pinned to the inspected Cowrie 3.1.8 adapter interface; shared with team infra.
+    image: ${COWRIE_IMAGE:-cowrie/cowrie@sha256:115ed9b682dce64a112d6185dcd64c94969599e5b63f13c3e85927a9b2f0292f}
+    user: "999:999"
+    entrypoint: ["/cowrie/cowrie-env/bin/python3", "/warden/lab_runner.py"]
+    networks: [lab]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    restart: "no"
+    tmpfs:
+      - /tmp:size=32m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - ./data/cowrie:/cowrie/cowrie-git/var
+      - ./config/cowrie.cfg:/cowrie/cowrie-git/etc/cowrie.cfg:ro
+      - ./data/runtime/userdb.txt:/cowrie/cowrie-git/etc/userdb.txt:ro
+      - ./config/lab_runner.py:/warden/lab_runner.py:ro
+      - ./config/adaptive_hook.py:/warden/adaptive_hook.py:ro
+      - ./config/deception_profiles.json:/warden/deception_profiles.json:ro
+      - ./data/runtime:/warden/runtime:ro
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      WARDEN_ADAPTIVE: "1"
+    healthcheck:
+      # Reading proc avoids creating artificial honeypot events.
+      test: ["CMD", "/cowrie/cowrie-env/bin/python3", "-c", "assert any(':08AE ' in s and ' 0A ' in s for s in open('/proc/net/tcp'))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+  ssh-relay:
+    # Docker cannot publish ports on an internal-only network. Relay has one fixed target.
+    image: ${COWRIE_IMAGE:-cowrie/cowrie@sha256:115ed9b682dce64a112d6185dcd64c94969599e5b63f13c3e85927a9b2f0292f}
+    user: "999:999"
+    entrypoint: ["/cowrie/cowrie-env/bin/python3", "/warden/ssh_relay.py"]
+    depends_on:
+      cowrie:
+        condition: service_healthy
+    ports: ["127.0.0.1:${WARDEN_SSH_PORT:-2224}:2222"]
+    networks: [access, lab]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 0.25
+    restart: "no"
+    volumes:
+      - ./config/ssh_relay.py:/warden/ssh_relay.py:ro
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+    healthcheck:
+      test: ["CMD", "/cowrie/cowrie-env/bin/python3", "-c", "assert any(':08AE ' in s and ' 0A ' in s for s in open('/proc/net/tcp'))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "2"
+networks:
+  access:
+    enable_ipv6: false
+  lab:
+    internal: true
+    enable_ipv6: false

@@ -1,0 +1,14 @@
+[
+  {"id":"sys-arch", "commands":["arch"], "labels":["system_discovery"]},
+  {"id":"sys-uptime", "commands":["uptime"], "labels":["system_discovery"]},
+  {"id":"sys-proc-version", "commands":["cat /proc/version"], "labels":["system_discovery"]},
+  {"id":"files-tree", "commands":["tree /var/log"], "labels":["file_discovery"]},
+  {"id":"files-find", "commands":["find /usr/share -maxdepth 1"], "labels":["file_discovery"]},
+  {"id":"credentials-db-head", "commands":["head -n 2 /opt/warden/database_config.ini"], "labels":["credential_seeking","honeytoken_interaction"], "token":"database_config"},
+  {"id":"token-network-tail", "commands":["tail -n 1 /opt/warden/internal_network.txt"], "labels":["honeytoken_interaction"], "token":"internal_network"},
+  {"id":"credentials-grep", "commands":["grep -i password /opt/warden/database_config.ini"], "labels":["credential_seeking","honeytoken_interaction"], "token":"database_config"},
+  {"id":"benign-echo", "commands":["echo maintenance-ready"], "labels":["unknown"], "benign":true},
+  {"id":"benign-printf", "commands":["printf healthy"], "labels":["unknown"], "benign":true},
+  {"id":"benign-date", "commands":["date"], "labels":["unknown"], "benign":true},
+  {"id":"auth-three-attempts", "commands":[], "labels":["password_guessing"], "failed_authentications":3}
+]

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#101214">
+  <title>WARDEN / Deception Operations</title>
+  <link rel="icon" type="image/svg+xml" href="/static/warden-mark.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/app.js"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to operations</a>
+<aside class="rail" aria-label="Main navigation">
+  <a class="brand" href="/" aria-label="WARDEN home">
+    <img src="/static/warden-mark.svg" alt="" width="34" height="38">
+    <span>WARDEN<small>ADAPTIVE DECEPTION</small></span>
+  </a>
+  <div class="rail-label">OPERATOR WORKSPACE</div>
+  <nav>
+    <a class="nav active" href="#workspace"><span>01</span>Overview<i></i></a>
+    <a class="nav" href="#session-intelligence"><span>02</span>Sessions<i></i></a>
+    <a class="nav" href="#deception-control"><span>03</span>Deception<i></i></a>
+    <a class="nav" href="#event-stream"><span>04</span>Event stream<i></i></a>
+  </nav>
+  <div class="rail-note"><span class="rail-rule"></span><p>Observe the intrusion.<br>Preserve the evidence.</p><small>WARDEN / LOCAL INSTANCE</small></div>
+  <div class="side-bottom"><div><span class="square"></span>ISOLATED LABORATORY</div><small>127.0.0.1 <span>/</span> SSH + telemetry</small></div>
+</aside>
+<main id="main">
+  <div class="masthead"><span>SECURITY ENGINEERING <b>/</b> DECEPTION OPERATIONS</span><span class="instance-label">LOCAL INSTANCE <span class="square"></span></span></div>
+  <header class="page-header">
+    <div><div class="eyebrow">WARDEN CONTROL ROOM</div><h1>Operations overview<span class="heading-period">.</span></h1><p>Session evidence, decoy interaction, and verified response.</p></div>
+    <div class="connection"><div><span id="live-dot" class="dot muted"></span><b id="connection">Operator access required</b></div><small id="updated">Waiting for authentication</small></div>
+  </header>
+
+  <section id="login" class="access-gate" aria-labelledby="access-title">
+    <div class="access-form">
+      <div class="section-kicker"><span class="section-no">00</span> ACCESS CONTROL</div>
+      <h2 id="access-title">Operator access</h2>
+      <p>Connect to your local deception engine to inspect its live evidence.</p>
+      <form id="login-form">
+        <label for="api-key">LOCAL API KEY</label>
+        <input id="api-key" type="password" autocomplete="off" placeholder="Enter your access key" aria-label="Local API key" required>
+        <button type="submit">Enter workspace <span aria-hidden="true">↗</span></button>
+      </form>
+      <div class="file-access"><span>or use your key file</span><label for="key-file" class="file-button">Select api.key <span aria-hidden="true">+</span></label><input id="key-file" type="file" aria-label="Choose local API key file"></div>
+      <p class="access-note">Your key stays in this page’s memory. Read from <code>data/api.key</code>; sent only to this local engine.</p>
+      <p id="login-error" role="alert"></p>
+    </div>
+    <div class="access-schematic" aria-label="Architecture: Cowrie sensor to event pipeline to decision engine">
+      <div class="schematic-top"><span>THE DECEPTION LAYER</span><span>LOCAL / PRIVATE</span></div>
+      <svg viewBox="0 0 440 300" role="img" aria-label="WARDEN protection mark">
+        <g fill="none" stroke="#343a40" stroke-width="1"><path d="M30 90H110M330 90H410M30 210H110M330 210H410M220 15V55M220 245V285"/><path d="M100 55H340V245H100Z" stroke-dasharray="3 8"/><circle cx="220" cy="150" r="108"/><circle cx="220" cy="150" r="80"/></g>
+        <path d="M155 91V173L184 208L220 166L256 208L285 173V91H259V164L242 144L232 118H208L198 144L181 164V91Z" fill="#e9e5de"/>
+        <path d="M155 76V61H179M261 61H285V76M155 224V239H179M261 239H285V224" fill="none" stroke="#d99a70" stroke-width="3"/>
+        <g fill="#d99a70"><rect x="26" y="86" width="8" height="8"/><rect x="406" y="86" width="8" height="8"/><rect x="26" y="206" width="8" height="8"/><rect x="406" y="206" width="8" height="8"/></g>
+      </svg>
+      <div class="pipeline"><span>01 <b>COWRIE</b></span><i>→</i><span>02 <b>EVIDENCE</b></span><i>→</i><span>03 <b>RESPONSE</b></span></div>
+      <div class="schematic-bottom">An isolated environment. An observable adversary.</div>
+    </div>
+  </section>
+
+  <div id="workspace" hidden>
+    <div class="statusbar"><span id="engine-status">Checking laboratory status</span><span id="engine-mode"></span><span class="refresh-label">AUTO-REFRESH <b>02s</b></span></div>
+    <section class="metrics" id="metrics" aria-label="Live operational metrics"></section>
+
+    <section class="columns overview-grid">
+      <article class="panel sessions-panel" id="session-intelligence">
+        <div class="panel-heading"><div><div class="section-kicker"><span class="section-no">01</span> CONNECTION INTELLIGENCE</div><h2>Session register</h2></div><span id="session-count" class="pill"></span></div>
+        <div class="table-scroll"><table><thead><tr><th>SESSION / SOURCE</th><th>STATE / DURATION</th><th>RISK</th><th>BEHAVIOR</th><th>ENVIRONMENT</th></tr></thead><tbody id="sessions"></tbody></table></div>
+        <div class="panel-foot"><span class="crosshair">+</span> Select a session to inspect its evidence below.</div>
+      </article>
+      <article class="panel behavior-panel"><div class="panel-heading"><div><div class="section-kicker"><span class="section-no">02</span> BEHAVIORAL SIGNALS</div><h2>Observed patterns</h2></div></div><div id="behaviors"></div><p class="note">Observed actions, not a determination of malicious intent.</p></article>
+    </section>
+
+    <section class="columns evidence-grid">
+      <article class="panel risk-panel"><div class="panel-heading"><div><div class="section-kicker"><span class="section-no">03</span> SESSION EVIDENCE</div><h2 id="detail-title">Risk progression</h2></div><span id="detail-risk" class="risk-readout">—</span></div><div class="chart-caption"><span>HEURISTIC SCORE / 100</span><span>ORDERED SESSION EVENTS</span></div><div id="chart" class="chart"></div><div id="session-detail" class="session-details">Select a session to inspect its risk evidence.</div><div id="history" class="history"></div></article>
+      <article class="panel"><div class="panel-heading"><div><div class="section-kicker"><span class="section-no">04</span> DECOY OBSERVATIONS</div><h2>Honeytoken interactions</h2></div><span id="alert-count" class="pill"></span></div><div id="alerts" class="feed alert-feed"></div></article>
+    </section>
+
+    <section class="panel deception-panel" id="deception-control"><div class="panel-heading"><div><div class="section-kicker"><span class="section-no">05</span> ADAPTIVE CONTROL</div><h2>Environment & decisions</h2></div><span class="pill">FUTURE CONNECTIONS ONLY</span></div><div id="profiles" class="profile-grid"></div><div class="audit-label"><span>DECISION AUDIT</span><span>APPLICATION STATUS IS VERIFIED SEPARATELY</span></div><div id="decisions" class="feed decisions"></div></section>
+
+    <section class="panel event-panel" id="event-stream"><div class="panel-heading"><div><div class="section-kicker"><span class="section-no">06</span> TELEMETRY</div><h2>Event stream</h2></div><span id="event-count" class="pill"></span></div><div class="table-scroll event-scroll"><table><thead><tr><th>TIMESTAMP</th><th>EVENT TYPE</th><th>SESSION</th><th>RISK</th><th>OBSERVED EVIDENCE</th></tr></thead><tbody id="timeline"></tbody></table></div><div class="panel-foot">Redacted telemetry <span>/</span> ECS-compatible <span>/</span> Synthetic API replays excluded</div></section>
+    <footer><span><b>WARDEN</b> / Adaptive Deception Engine</span><span>Heuristic risk ≠ attack probability. Synthetic decoys. No containment actions.</span></footer>
+  </div>
+</main>
+</body>
+</html>
