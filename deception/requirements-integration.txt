@@ -1,0 +1,3 @@
+-r requirements-dev.txt
+# Needed only for unattended, authenticated SSH validation against localhost.
+paramiko==4.0.0

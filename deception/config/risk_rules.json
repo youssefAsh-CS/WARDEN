@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "rules": {
+    "authentication_failure": {"points": 10, "cap": 5},
+    "system_discovery": {"points": 8, "cap": 3},
+    "file_discovery": {"points": 6, "cap": 3},
+    "credential_seeking": {"points": 20, "cap": 2},
+    "honeytoken_attempt": {"points": 15, "cap": 2},
+    "honeytoken_read": {"points": 30, "cap": 2}
+  }
+}
