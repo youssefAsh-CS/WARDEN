@@ -143,7 +143,9 @@ $('live-adaptation-toggle').addEventListener('click',async event=>{
   button.disabled=true;
   error.hidden=true;
   try{
-    renderLiveControl(await api('/engine/mode',{mode:'enhanced',live_adaptation:!enabled}));
+    const state=await api('/engine/mode',{live_adaptation:!enabled});
+    $('engine-mode').textContent=`MODE / ${state.mode.toUpperCase()}`;
+    renderLiveControl(state);
   }catch(failure){
     error.textContent=failure.message;
     error.hidden=false;

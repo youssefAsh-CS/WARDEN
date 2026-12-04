@@ -178,9 +178,11 @@ class Store:
                        (sid,event['event']['id'],at,w['profile'],w['honeytoken_id'],w['decoy_path']))
         if action == 'warden.profile.snapshot' and not synthetic:
             w = event['warden']
-            db.execute('INSERT OR REPLACE INTO profile_snapshots VALUES (?,?,?,?,?,?,?,NULL)',
-                       (sid,w['profile'],w['decision_id'],w['nonce'],w['manifest_hash'],w['application_status'],at))
-            if w['decision_id']:
+            inserted_snapshot = db.execute(
+                'INSERT OR IGNORE INTO profile_snapshots VALUES (?,?,?,?,?,?,?,NULL)',
+                (sid, w['profile'], w['decision_id'], w['nonce'], w['manifest_hash'], w['application_status'], at)
+            ).rowcount
+            if inserted_snapshot and w['decision_id']:
                 db.execute("UPDATE decisions SET application_status=?,applied_session_id=? WHERE id=? AND actor_key=? AND profile=? AND application_status!='applied'",
                            (w['application_status'],sid,w['decision_id'],actor,w['profile']))
         event['warden'].update(risk_score=score,risk_level=level(score),behaviors=labels or ['unknown'],
@@ -240,12 +242,16 @@ class Store:
     def live_adaptation(self):
         return self.engine_state()['live_adaptation']
 
-    def set_mode(self, mode, reset=False, live_adaptation=None):
-        if mode not in {'baseline','enhanced'}:
+    def set_mode(self, mode=None, reset=False, live_adaptation=None):
+        if mode is not None and mode not in {'baseline','enhanced'}:
             raise ValueError('Unknown engine mode')
         with self.connect() as db:
-            db.execute("UPDATE engine_settings SET value=? WHERE name='mode'",(mode,))
-            if live_adaptation is not None:
+            db.execute('BEGIN IMMEDIATE')
+            current_mode = db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
+            effective_mode = current_mode if mode is None else mode
+            if mode is not None:
+                db.execute("UPDATE engine_settings SET value=? WHERE name='mode'",(mode,))
+            if live_adaptation is not None and (mode is not None or effective_mode == 'enhanced'):
                 db.execute("UPDATE engine_settings SET value=? WHERE name='live_adaptation'",
                            ('1' if live_adaptation else '0',))
             if reset:
@@ -260,13 +266,14 @@ class Store:
                 state = self._engine_state(db)
                 now = time.time()
                 actors = {x['actor_key']:dict(profile=x['profile'],decision_id=x['decision_id'],expires=x['expires'])
-                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>?',(now,))}
+                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>? ORDER BY expires DESC LIMIT 512',(now,))}
                 sessions = {}
                 if state['live_adaptation']:
                     cutoff = datetime.fromtimestamp(now - self.stale_seconds, timezone.utc)
                     rows = db.execute('''SELECT live_session_key,desired_profile,last_seen FROM sessions
                                          WHERE synthetic=0 AND closed=0 AND live_session_key IS NOT NULL
-                                         AND desired_profile IN ('enhanced','high-risk') AND last_seen>?''',
+                                         AND desired_profile IN ('enhanced','high-risk') AND last_seen>?
+                                         ORDER BY last_seen DESC LIMIT 512''',
                                       (cutoff.isoformat(timespec='microseconds').replace('+00:00','Z'),))
                     for row in rows:
                         last_seen = datetime.fromisoformat(row['last_seen'].replace('Z','+00:00')).timestamp()

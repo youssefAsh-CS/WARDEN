@@ -110,12 +110,15 @@ def create_app(settings: Settings | None = None):
         return store.alerts(limit)
 
     class EngineMode(BaseModel):
-        mode:Literal['baseline','enhanced']
+        model_config = ConfigDict(extra="forbid")
+        mode:Literal['baseline','enhanced'] | None=None
         reset_recommendations:bool=False
         live_adaptation:bool | None=None
 
     @app.post('/engine/mode',dependencies=auth)
     def engine_mode(body:EngineMode):
+        if body.mode is None and body.live_adaptation is None and not body.reset_recommendations:
+            raise HTTPException(422,'At least one engine setting is required')
         store.set_mode(body.mode,body.reset_recommendations,body.live_adaptation)
         return {**store.engine_state(),'active_sessions_changed':False}
 

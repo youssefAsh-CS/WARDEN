@@ -238,7 +238,7 @@ def adapter(monkeypatch, tmp_path):
         def run(self, command='echo', *args):
             self.events.dispatch('cowrie.command.input', '', input=' '.join((command, *args)))
             pp = SimpleNamespace(cwd=self.cwd, argv0=command)
-            handlers = {'ls': self.fs.listdir, 'cat': self.fs.file_contents, 'cd': self.cd}
+            handlers = {'ls': lambda *a: self.fs.listdir([x for x in a if not x.startswith('-')][-1] if [x for x in a if not x.startswith('-')] else self.cwd), 'cat': self.fs.file_contents, 'cd': self.cd}
             return self.call_command(pp, handlers.get(command, lambda *_: 'ran'), *args)
 
         def cd(self, path):
@@ -256,6 +256,9 @@ def adapter(monkeypatch, tmp_path):
     monkeypatch.setattr(adaptive_hook, 'CONTROL', tmp_path / 'control.json')
     monkeypatch.setattr(adaptive_hook, 'cached_control', {})
     monkeypatch.setattr(adaptive_hook, 'control_signature', None)
+    monkeypatch.setattr(adaptive_hook, 'control_loaded', False)
+    monkeypatch.setattr(adaptive_hook, '_refresh_inflight', False)
+    monkeypatch.setattr(adaptive_hook, '_background_refresher', None)
     adaptive_hook.install()
     adaptive_hook.install()  # Installing twice must not stack hooks.
     return Protocol
@@ -486,3 +489,97 @@ def test_replay_escalates_session_and_exposes_drop_and_confirmed_read(adapter, t
     assert next_connection.events.rows[0]['profile'] == 'high-risk'
     assert all(next_connection.fs.exists(path) for path in file_hashes('high-risk'))
     assert not next_connection.fs.exists(NIGHTLY) and not next_connection.fs.exists(SERVICE)
+
+
+def test_second_channel_with_fresh_fs_keeps_history_and_initial_snapshot(adapter, tmp_path):
+    publish()
+    first, second_channel = adapter('multi-chan'), adapter('multi-chan')
+    second_channel.events = first.events  # Same SSH transport/session, fresh per-channel FakeFS.
+    first.connectionMade()
+    first_marker = json.loads(first.fs.file_contents('/opt/warden/profile.json').decode('utf-8'))
+    assert first.run('ls', BACKUPS) == []
+    publish('enhanced', session='multi-chan')
+    second_channel.connectionMade()
+    second_marker = json.loads(second_channel.fs.file_contents('/opt/warden/profile.json').decode('utf-8'))
+    assert second_marker['nonce'] == first_marker['nonce']
+    assert second_marker['warden_profile'] == first_marker['warden_profile']
+    snapshots = [row for row in first.events.rows if row['eventid'] == 'warden.profile.snapshot']
+    assert len(snapshots) == 1
+    second_channel.run()
+    assert not second_channel.fs.exists(NIGHTLY) and drops(first) == []
+
+    # Defense-in-depth: Store ignores a duplicate snapshot for an already-snapshotted session.
+    store = Store(tmp_path / 'snap.sqlite3')
+    first_snap = normalize(snapshots[0], KEY)
+    assert store.ingest(first_snap)
+    sid = first_snap['warden']['session_id']
+    assert store.verify_profile(sid, first_marker['nonce'], file_hashes('standard'))['application_status'] == 'applied'
+    duplicate = dict(snapshots[0], nonce='f' * 32, timestamp=(datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat())
+    assert store.ingest(normalize(duplicate, KEY))
+    stored = store.snapshot(sid)
+    assert stored['nonce'] == first_marker['nonce'] and stored['application_status'] == 'applied'
+
+
+@pytest.mark.parametrize('scenario', ['find_var', 'ls_then_find', 'find_cwd', 'ls_recursive', 'find_alias'])
+def test_recursive_traversal_marks_descendant_decoy_directories_visited(adapter, scenario):
+    publish(enabled=False)
+    protocol = adapter()
+    protocol.connectionMade()
+    if scenario == 'find_var':
+        protocol.run('find', '/var')
+    elif scenario == 'ls_then_find':
+        protocol.run('ls', '/var')
+        protocol.run('find', '/var', '-name', '*.env')
+    elif scenario == 'find_cwd':
+        protocol.cwd = '/var'
+        protocol.run('find', '-type', 'f')
+        protocol.cwd = '/home/user'
+    elif scenario == 'ls_recursive':
+        protocol.run('ls', '-laR', '/var')
+    else:
+        protocol.fs.links['/var_alias'] = '/var'
+        protocol.run('find', '/var_alias')
+        del protocol.fs.links['/var_alias']
+    for profile in ('enhanced', 'high-risk'):
+        publish(profile)
+        protocol.run()
+    assert not protocol.fs.exists(NIGHTLY) and not protocol.fs.exists(SERVICE) and drops(protocol) == []
+
+
+def test_control_size_cap_and_nonblocking_cached_refresh(adapter, monkeypatch):
+    publish('enhanced')
+    protocol = adapter()
+    protocol.connectionMade()
+    oversized = b'{"mode":"enhanced","live_adaptation":true,"pad":"' + b'x' * adaptive_hook.MAX_CONTROL_BYTES + b'"}'
+    adaptive_hook.CONTROL.write_bytes(oversized)
+    assert adaptive_hook.read_control() == {}
+    assert protocol.run() == 'ran' and not protocol.fs.exists(NIGHTLY)
+
+    # When the background refresher is active and loaded, get_control performs no synchronous FS I/O.
+    publish('enhanced')
+    expected = adaptive_hook.read_control()
+    monkeypatch.setattr(adaptive_hook, '_background_refresher', SimpleNamespace(running=True))
+    def forbid_stat(*args, **kwargs):
+        raise AssertionError('Reactor thread must not synchronously stat control.json')
+    monkeypatch.setattr(type(adaptive_hook.CONTROL), 'stat', forbid_stat)
+    assert adaptive_hook.get_control() is expected
+    assert protocol.run() == 'ran' and protocol.fs.exists(NIGHTLY)
+
+
+def test_stale_dashboard_toggle_cannot_overwrite_baseline_mode(tmp_path):
+    settings = Settings(tmp_path / 'data', tmp_path / 'logs')
+    client = TestClient(create_app(settings))
+    headers = {'X-Warden-Key': settings.api_key}
+    assert client.post('/engine/mode', headers=headers, json={}).status_code == 422
+    assert client.post('/engine/mode', headers=headers, json={'mode': 'baseline'}).status_code == 200
+    # Stale dashboard tab clicks toggle without sending mode.
+    stale = client.post('/engine/mode', headers=headers, json={'live_adaptation': False})
+    assert stale.status_code == 200
+    assert stale.json()['mode'] == 'baseline' and stale.json()['live_adaptation'] is False
+    # Switching back to enhanced preserves the original enabled preference (not clobbered while in baseline).
+    back = client.post('/engine/mode', headers=headers, json={'mode': 'enhanced'})
+    assert back.status_code == 200 and back.json()['live_adaptation'] is True
+    # In enhanced mode, omitting mode toggles live_adaptation cleanly without changing mode.
+    toggled = client.post('/engine/mode', headers=headers, json={'live_adaptation': False})
+    assert toggled.status_code == 200
+    assert toggled.json()['mode'] == 'enhanced' and toggled.json()['live_adaptation'] is False
