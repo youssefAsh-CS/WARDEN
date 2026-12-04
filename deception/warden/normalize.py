@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from .behavior import actor_key, command_signals, TOKENS, MANIFEST
+from .behavior import actor_key, command_signals, LIVE_DECOYS, MANIFEST, REGISTERED_TOKENS
 
 MAX_LINE = 65536
 EVENTS = {
@@ -24,6 +24,7 @@ EVENTS = {
     "warden.honeytoken.access": ("intrusion_detection", "access", "success"),
     "warden.honeytoken.read": ("intrusion_detection", "access", "success"),
     "warden.profile.snapshot": ("configuration", "change", "success"),
+    "warden.session.adapted": ("configuration", "change", "success"),
 }
 DISCOVERY = {"whoami", "id", "uname", "ls", "pwd", "hostname", "ps", "cat"}
 DOWNLOAD = {"wget", "curl", "tftp", "ftp", "scp"}
@@ -72,7 +73,7 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
     result = {
         "@timestamp": item.timestamp,
         "ecs": {"version": "8.17.0"},
-        "event": {"id": event_id, "kind": "alert" if code.startswith("warden.") else "event",
+        "event": {"id": event_id, "kind": "alert" if code.startswith("warden.") and code != "warden.session.adapted" else "event",
                   "category": [category], "type": [kind], "action": code,
                   "outcome": outcome, "dataset": "warden.honeypot", "module": "cowrie",
                   "created": now, "ingested": now},
@@ -83,6 +84,8 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
     }
     if item.session:
         result["warden"]["session_id"] = pseudonym(key, ("synthetic:" if synthetic else "live:") + item.session)
+        if not synthetic:
+            result["warden"]["live_session_key"] = hashlib.sha256(item.session.encode("utf-8")).hexdigest()
     for name in ("source", "destination"):
         ip, port = ((item.src_ip, item.src_port) if name == "source" else (item.dst_ip, item.dst_port))
         if ip is not None:
@@ -103,9 +106,17 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
         result['warden']['behavior_evidence'] = signals
         result['warden']['honeytoken_attempts'] = attempts
     if code == 'warden.honeytoken.read':
-        if raw.get('token_id') not in TOKENS or raw.get('interaction') != 'read_confirmed':
+        token = raw.get('token_id')
+        if not isinstance(token, str) or token not in REGISTERED_TOKENS or raw.get('interaction') != 'read_confirmed':
             raise ValueError('Invalid honeytoken observation')
-        result['warden'].update(honeytoken_id=raw['token_id'], interaction='read_confirmed')
+        result['warden'].update(honeytoken_id=token, interaction='read_confirmed')
+    if code == 'warden.session.adapted':
+        token = raw.get('token_id')
+        if (synthetic or not item.session or not isinstance(token, str) or token not in LIVE_DECOYS
+                or raw.get('profile') != LIVE_DECOYS[token]['profile']):
+            raise ValueError('Invalid live session adaptation')
+        result['warden'].update(profile=LIVE_DECOYS[token]['profile'], honeytoken_id=token,
+                                decoy_path=LIVE_DECOYS[token]['path'])
     if code == 'warden.profile.snapshot':
         if raw.get('profile') not in MANIFEST['profiles'] or raw.get('application_status') not in {'applied_pending_verification', 'failed', 'baseline'}:
             raise ValueError('Invalid profile snapshot')

@@ -1,5 +1,5 @@
 'use strict';
-let key='',selected=null,busy=false;
+let key='',selected=null,busy=false,changingLiveAdaptation=false;
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const label=x=>String(x).replaceAll('_',' ');
@@ -10,8 +10,15 @@ const stateNames={applied:'Verified applied',applied_pending_verification:'Verif
 const stateName=x=>stateNames[x]||(x?label(x):'Not observed');
 const stateClass=x=>x==='applied'?'applied':x==='failed'?'failed':x==='applied_pending_verification'?'pending':'recommended';
 
-async function api(path){
-  const r=await fetch(path,{headers:{'X-Warden-Key':key},cache:'no-store'});
+async function api(path,body){
+  const headers={'X-Warden-Key':key};
+  const options={headers,cache:'no-store'};
+  if(body!==undefined){
+    headers['Content-Type']='application/json';
+    options.method='POST';
+    options.body=JSON.stringify(body);
+  }
+  const r=await fetch(path,options);
   if(!r.ok)throw new Error(r.status===401?'Local API key required':`Engine returned ${r.status}`);
   return r.json();
 }
@@ -22,11 +29,20 @@ function connectionReady(){
   $('live-dot').classList.remove('muted');
 }
 
+function renderLiveControl(state){
+  const button=$('live-adaptation-toggle');
+  button.disabled=state.mode==='baseline';
+  button.setAttribute('aria-checked',String(state.live_adaptation));
+  $('live-adaptation-state').textContent=state.live_adaptation?'On':'Off';
+  $('live-adaptation-status').textContent=button.disabled?'Live drops are disabled in baseline mode.':'Drops place decoys in unvisited directories during active sessions.';
+}
+
 function render(data){
   const ok=data.operational.status==='healthy'&&!data.collector_error;
   $('engine-status').textContent=ok?'Cowrie + relay / healthy':`Laboratory / ${data.operational.status}${data.collector_error?' · collector '+data.collector_error:''}`;
   $('engine-status').classList.toggle('degraded',!ok);
   $('engine-mode').textContent=`MODE / ${data.mode.toUpperCase()}`;
+  if(!changingLiveAdaptation)renderLiveControl(data);
   const stats=[
     ['RECORDED EVENTS',number(data.total_events),'Live telemetry only'],
     ['OPEN SESSIONS',number(data.active_sessions),`${data.completed_sessions} completed / ${data.stale_sessions} stale`],
@@ -64,9 +80,14 @@ function render(data){
   $('decisions').innerHTML=data.decisions.slice(0,15).map(d=>`<div class="feed-item">
     <div class="decision-path">${esc(d.previous)}<span>→</span>${esc(d.profile)}</div>
     <div class="decision-copy">${esc(d.reason)}<small>SESSION ${esc(short(d.session_id))} / ${d.timestamp?clock(d.timestamp):'historical'}${d.verified_at?' / SSH file hashes verified':''}</small></div>
-    <span class="decision-status ${stateClass(d.application_status)}" title="${esc(d.application_status)}">${esc(stateName(d.application_status))}</span></div>`).join('')||empty('No adaptive changes requested. Active sessions retain their environment.');
+    <span class="decision-status ${stateClass(d.application_status)}" title="${esc(d.application_status)}">${esc(stateName(d.application_status))}</span></div>`).join('')||empty('No next-connection persona changes requested.');
   $('event-count').textContent=`${data.timeline.length} RECENT`;
-  $('timeline').innerHTML=data.timeline.map(({document:d})=>`<tr><td class="mono">${clock(d['@timestamp'])}</td><td class="event-type ${d.event.action.startsWith('warden.')?'custom':''}">${esc(d.event.action)}</td><td class="mono">${esc(short(d.warden.session_id))}</td><td class="${esc(d.warden.risk_level||'LOW')}">${esc(d.warden.risk_score??'legacy')}</td><td>${esc(d.warden.behaviors?.map(label).join(', ')||'Historical event / no risk backfill')}</td></tr>`).join('')||'<tr><td colspan="5" class="empty-row">No live telemetry recorded.</td></tr>';
+  $('timeline').innerHTML=data.timeline.map(({document:d})=>{
+    const evidence=d.event.action==='warden.session.adapted'
+      ?`Dropped ${d.warden.decoy_path} (${d.warden.profile})`
+      :d.warden.behaviors?.map(label).join(', ')||'Historical event / no risk backfill';
+    return `<tr><td class="mono">${clock(d['@timestamp'])}</td><td class="event-type ${d.event.action.startsWith('warden.')?'custom':''}">${esc(d.event.action)}</td><td class="mono">${esc(short(d.warden.session_id))}</td><td class="${esc(d.warden.risk_level||'LOW')}">${esc(d.warden.risk_score??'legacy')}</td><td>${esc(evidence)}</td></tr>`;
+  }).join('')||'<tr><td colspan="5" class="empty-row">No live telemetry recorded.</td></tr>';
 }
 
 function chart(history){
@@ -97,16 +118,40 @@ async function refreshDetail(){
     $('session-detail').innerHTML=details.map(([name,value])=>`<div class="detail-field"><small>${name}</small><span>${esc(value)}</span></div>`).join('');
     chart(data.risk_history);
     $('history').innerHTML=data.risk_history.slice(-8).reverse().map(p=>`<div><b class="${p.score>=50?'HIGH':p.score>=25?'MEDIUM':'LOW'}">${p.score} / +${p.delta}</b><span>${esc(p.explanation)}</span></div>`).join('');
-  }catch(error){$('session-detail').textContent=error.message;}
+    $('live-adaptations').hidden=!data.live_adaptations.length;
+    $('live-adaptation-events').innerHTML=data.live_adaptations.map(drop=>`<li><time datetime="${esc(drop.timestamp)}">${esc(clock(drop.timestamp))}</time> <code>${esc(drop.path)}</code> <span>${esc(drop.profile)}</span></li>`).join('');
+  }catch(error){
+    if(requested!==selected)return;
+    $('session-detail').textContent=error.message;
+    $('live-adaptations').hidden=true;
+  }
 }
 
 async function refresh(){
-  if(!key||busy)return;
+  if(!key||busy||changingLiveAdaptation)return;
   busy=true;
   try{render(await api('/dashboard/data'));await refreshDetail();connectionReady();}
   catch(error){$('connection').textContent='Telemetry interrupted';$('updated').textContent=error.message;$('live-dot').classList.add('muted');}
   finally{busy=false;}
 }
+
+$('live-adaptation-toggle').addEventListener('click',async event=>{
+  const button=event.currentTarget;
+  const error=$('live-adaptation-error');
+  const enabled=button.getAttribute('aria-checked')==='true';
+  changingLiveAdaptation=true;
+  button.disabled=true;
+  error.hidden=true;
+  try{
+    renderLiveControl(await api('/engine/mode',{mode:'enhanced',live_adaptation:!enabled}));
+  }catch(failure){
+    error.textContent=failure.message;
+    error.hidden=false;
+    button.disabled=false;
+  }finally{
+    changingLiveAdaptation=false;
+  }
+});
 
 $('login-form').addEventListener('submit',async event=>{
   event.preventDefault();key=$('api-key').value.trim();

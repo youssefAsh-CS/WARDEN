@@ -9,7 +9,9 @@ from pathlib import Path
 CONFIG = Path(__file__).resolve().parent.parent / 'config'
 MANIFEST = json.loads((CONFIG / 'deception_profiles.json').read_text(encoding='utf-8'))
 TOKENS = MANIFEST['tokens']
-TOKEN_NAMES = {posixpath.basename(v['path']): k for k, v in TOKENS.items()}
+LIVE_DECOYS = MANIFEST['live_decoys']
+REGISTERED_TOKENS = {**TOKENS, **LIVE_DECOYS}
+TOKEN_NAMES = {posixpath.basename(v['path']): k for k, v in REGISTERED_TOKENS.items()}
 TECHNIQUES = {'password_guessing': ['T1110.001'], 'system_discovery': ['T1082'],
               'file_discovery': ['T1083'], 'credential_seeking': ['T1552.001'],
               'honeytoken_interaction': [], 'unknown': []}

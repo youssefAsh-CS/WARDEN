@@ -1,4 +1,4 @@
-"""Profile requests affect future sessions only; application requires observation."""
+"""Choose a risk-based profile for persona recommendations and live decoy drops."""
 from .behavior import MANIFEST
 PROFILES = MANIFEST['profiles']
 

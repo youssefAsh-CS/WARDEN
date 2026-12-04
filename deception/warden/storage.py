@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .controller import choose
-from .behavior import TOKENS, file_hashes, manifest_hash
+from .behavior import REGISTERED_TOKENS, file_hashes, manifest_hash
 from .risk import apply as apply_risk, load_rules, level
 
 PUBLISH_LOCK = threading.Lock()
@@ -65,13 +65,20 @@ class Store:
                   session_id TEXT PRIMARY KEY, profile TEXT NOT NULL, decision_id INTEGER,
                   nonce TEXT NOT NULL, manifest_hash TEXT NOT NULL, application_status TEXT NOT NULL,
                   timestamp TEXT NOT NULL, verified_at TEXT);
+                CREATE TABLE IF NOT EXISTS session_adaptations (
+                  id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, event_id TEXT UNIQUE NOT NULL,
+                  timestamp TEXT NOT NULL, profile TEXT NOT NULL, token_id TEXT NOT NULL, path TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS adaptations_session ON session_adaptations(session_id,id);
                 CREATE TABLE IF NOT EXISTS engine_settings (name TEXT PRIMARY KEY,value TEXT NOT NULL);
                 INSERT OR IGNORE INTO engine_settings VALUES ('mode','enhanced');
+                INSERT OR IGNORE INTO engine_settings VALUES ('live_adaptation','1');
             """)
+            db.execute('BEGIN IMMEDIATE')
             columns = {
                 'sessions': {'risk_score':'INTEGER NOT NULL DEFAULT 0', 'risk_level':"TEXT NOT NULL DEFAULT 'LOW'",
                              'behaviors':"TEXT NOT NULL DEFAULT '[]'", 'techniques':"TEXT NOT NULL DEFAULT '[]'",
-                             'actor_key':'TEXT', 'source_ip':'TEXT', 'desired_profile':"TEXT NOT NULL DEFAULT 'standard'"},
+                             'actor_key':'TEXT', 'source_ip':'TEXT', 'desired_profile':"TEXT NOT NULL DEFAULT 'standard'",
+                             'live_session_key':'TEXT'},
                 'decisions': {'application_status':"TEXT NOT NULL DEFAULT 'simulated'", 'timestamp':'TEXT',
                               'actor_key':'TEXT', 'applied_session_id':'TEXT', 'verified_at':'TEXT',
                               'verification_method':'TEXT'},
@@ -81,6 +88,9 @@ class Store:
                 for name, declaration in additions.items():
                     if name not in existing:
                         db.execute(f'ALTER TABLE {table} ADD COLUMN {name} {declaration}')
+            db.execute('''CREATE INDEX IF NOT EXISTS live_sessions_by_time ON sessions(last_seen)
+                          WHERE synthetic=0 AND closed=0 AND live_session_key IS NOT NULL
+                          AND desired_profile IN ('enhanced','high-risk')''')
         self.publish_control()
 
     @contextmanager
@@ -98,6 +108,9 @@ class Store:
 
     def insert(self, db, event: dict) -> bool:
         started = time.perf_counter_ns()
+        # The container join key is internal; public telemetry keeps the keyed pseudonym.
+        event = {**event, 'warden': dict(event['warden'])}
+        live_session_key = event['warden'].pop('live_session_key', None)
         sid = event["warden"].get("session_id")
         inserted = db.execute("INSERT OR IGNORE INTO events(id,session_id,synthetic,document) VALUES (?,?,?,?)",
                               (event["event"]["id"], sid, int(event["warden"]["synthetic"]), json.dumps(event))).rowcount
@@ -106,13 +119,15 @@ class Store:
             return bool(inserted)
         at = event["@timestamp"]
         action = event["event"]["action"]
-        db.execute("""INSERT INTO sessions(id,synthetic,first_seen,last_seen,closed,event_count,login_failures,commands)
-                      VALUES (?,?,?,?,?,1,?,?) ON CONFLICT(id) DO UPDATE SET
+        db.execute("""INSERT INTO sessions(id,synthetic,first_seen,last_seen,closed,event_count,login_failures,commands,live_session_key)
+                      VALUES (?,?,?,?,?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET
                       first_seen=min(first_seen,excluded.first_seen), last_seen=max(last_seen,excluded.last_seen),
                       closed=max(closed,excluded.closed), event_count=event_count+1,
-                      login_failures=login_failures+excluded.login_failures, commands=commands+excluded.commands""",
+                      login_failures=login_failures+excluded.login_failures, commands=commands+excluded.commands,
+                      live_session_key=coalesce(sessions.live_session_key,excluded.live_session_key)""",
                    (sid, int(event["warden"]["synthetic"]), at, at, int(action == "cowrie.session.closed"),
-                    int(action == "cowrie.login.failed"), int(action == "cowrie.command.input")))
+                    int(action == "cowrie.login.failed"), int(action == "cowrie.command.input"),
+                    live_session_key if not event['warden']['synthetic'] else None))
         session = dict(db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone())
         before_score = session['risk_score']
         actor = event['warden'].get('actor_key') or session['actor_key']
@@ -155,7 +170,12 @@ class Store:
                            else 'Input references a registered decoy; successful access is not established')
             db.execute('''INSERT OR IGNORE INTO honeytoken_alerts(session_id,event_id,timestamp,token_id,interaction,severity,risk_score,explanation,synthetic)
                           VALUES (?,?,?,?,?,?,?,?,?)''',
-                       (sid,event['event']['id'],at,token,interaction,TOKENS[token]['severity'],score,reason_text,int(synthetic)))
+                       (sid,event['event']['id'],at,token,interaction,REGISTERED_TOKENS[token]['severity'],score,reason_text,int(synthetic)))
+        if action == 'warden.session.adapted' and not synthetic:
+            w = event['warden']
+            db.execute('''INSERT INTO session_adaptations(session_id,event_id,timestamp,profile,token_id,path)
+                          VALUES (?,?,?,?,?,?)''',
+                       (sid,event['event']['id'],at,w['profile'],w['honeytoken_id'],w['decoy_path']))
         if action == 'warden.profile.snapshot' and not synthetic:
             w = event['warden']
             db.execute('INSERT OR REPLACE INTO profile_snapshots VALUES (?,?,?,?,?,?,?,NULL)',
@@ -190,6 +210,7 @@ class Store:
         result = []
         for row in rows:
             session = dict(row)
+            session.pop('live_session_key')
             session["synthetic"] = bool(session["synthetic"])
             session['behaviors'] = json.loads(session['behaviors']) or ['unknown']
             session['techniques'] = json.loads(session['techniques'])
@@ -206,11 +227,27 @@ class Store:
         with self.connect() as db:
             return db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
 
-    def set_mode(self, mode, reset=False):
+    @staticmethod
+    def _engine_state(db):
+        settings = dict(db.execute("SELECT name,value FROM engine_settings"))
+        mode = settings['mode']
+        return {'mode': mode, 'live_adaptation': mode == 'enhanced' and settings['live_adaptation'] == '1'}
+
+    def engine_state(self):
+        with self.connect() as db:
+            return self._engine_state(db)
+
+    def live_adaptation(self):
+        return self.engine_state()['live_adaptation']
+
+    def set_mode(self, mode, reset=False, live_adaptation=None):
         if mode not in {'baseline','enhanced'}:
             raise ValueError('Unknown engine mode')
         with self.connect() as db:
             db.execute("UPDATE engine_settings SET value=? WHERE name='mode'",(mode,))
+            if live_adaptation is not None:
+                db.execute("UPDATE engine_settings SET value=? WHERE name='live_adaptation'",
+                           ('1' if live_adaptation else '0',))
             if reset:
                 db.execute('DELETE FROM actor_profiles')
         self.publish_control()
@@ -220,15 +257,30 @@ class Store:
             with self.connect() as db:
                 # Cross-process serialization: file publication and DB snapshot share one write lock.
                 db.execute('BEGIN IMMEDIATE')
-                mode = db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
+                state = self._engine_state(db)
+                now = time.time()
                 actors = {x['actor_key']:dict(profile=x['profile'],decision_id=x['decision_id'],expires=x['expires'])
-                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>?',(time.time(),))}
-                value = json.dumps({'version':1,'mode':mode,'actors':actors},sort_keys=True)
+                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>?',(now,))}
+                sessions = {}
+                if state['live_adaptation']:
+                    cutoff = datetime.fromtimestamp(now - self.stale_seconds, timezone.utc)
+                    rows = db.execute('''SELECT live_session_key,desired_profile,last_seen FROM sessions
+                                         WHERE synthetic=0 AND closed=0 AND live_session_key IS NOT NULL
+                                         AND desired_profile IN ('enhanced','high-risk') AND last_seen>?''',
+                                      (cutoff.isoformat(timespec='microseconds').replace('+00:00','Z'),))
+                    for row in rows:
+                        last_seen = datetime.fromisoformat(row['last_seen'].replace('Z','+00:00')).timestamp()
+                        sessions[row['live_session_key']] = dict(profile=row['desired_profile'],
+                                                                 expires=last_seen + self.stale_seconds)
+                value = json.dumps({'version':1,**state,'actors':actors,'sessions':sessions},sort_keys=True).encode('utf-8')
                 self.control.parent.mkdir(parents=True,exist_ok=True)
-                if self.control.exists() and self.control.read_text(encoding='utf-8') == value:
-                    return
+                try:
+                    if self.control.read_bytes() == value:
+                        return
+                except FileNotFoundError:
+                    pass
                 tmp = self.control.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.tmp')
-                tmp.write_text(value,encoding='utf-8')
+                tmp.write_bytes(value)
                 os.replace(tmp,self.control)
 
     def history(self, sid):
@@ -238,6 +290,12 @@ class Store:
     def alerts(self, limit=100, synthetic=None):
         with self.connect() as db:
             return [dict(x) for x in db.execute('SELECT * FROM honeytoken_alerts WHERE (? IS NULL OR synthetic=?) ORDER BY id DESC LIMIT ?',(synthetic,synthetic,limit))]
+
+    def adaptations(self, sid=None, limit=50):
+        with self.connect() as db:
+            if sid is not None:
+                return [dict(x) for x in db.execute('SELECT * FROM session_adaptations WHERE session_id=? ORDER BY id', (sid,))]
+            return [dict(x) for x in db.execute('SELECT * FROM session_adaptations ORDER BY id DESC LIMIT ?', (limit,))]
 
     def summary(self):
         with self.connect() as db:
@@ -263,6 +321,7 @@ class Store:
                 'completed_sessions':sum(x['status']=='completed' for x in sessions),
                 'stale_sessions':sum(x['status']=='stale' for x in sessions),
                 'timeline':timeline,'alerts':self.alerts(50,False),
+                'live_adaptations':self.adaptations(),
                 'decisions':[x for x in self.decisions(limit=10000) if x['mode']=='live'][-50:][::-1],
                 'ingest_latency_p95_ms':p95(latencies),'decision_p95_ms':p95(decisions),
                 'latency_samples':len(latencies),'session_window_limit':1000}
