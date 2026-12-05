@@ -65,7 +65,7 @@ profiles are pending until independent SSH file hashes are verified. No external
 Source+account scope cannot separate people sharing a NAT/account; rules have incomplete coverage.
 Legacy HTTP simulation endpoints remain explicitly simulated and cannot actuate the live lab.
 
-[Technical explanation](docs/TECHNICAL_DEFENSE.md) · [Live demo](docs/SEMINAR_DEMO.md) ·
+[Technical explanation](docs/TECHNICAL_DEFENSE.md) · [Live decoys guide](docs/LIVE_DECOYS.md) · [Live demo](docs/SEMINAR_DEMO.md) ·
 [Architecture](docs/architecture.md) · [Processing flow](docs/event-flow.md) ·
 [Historical controlled results](docs/EXPERIMENTAL_RESULTS.md) · [Offline procedure](docs/PORTABILITY.md).
 The historical results describe the source prototype; new checkout verification is recorded locally in
