@@ -20,7 +20,7 @@ from .settings import Settings
 from .storage import Store
 from .operational import Operational
 from .settings import ROOT, api_port
-from .behavior import REGISTERED_TOKENS
+from .behavior import live_decoy_paths, LIVE_DECOYS, REGISTERED_TOKENS
 
 
 def create_app(settings: Settings | None = None):
@@ -103,7 +103,15 @@ def create_app(settings: Settings | None = None):
 
     @app.get('/honeytokens/catalog',dependencies=auth)
     def token_catalog():
-        return {k:{'path':v['path'],'severity':v['severity'],'synthetic':True} for k,v in REGISTERED_TOKENS.items()}
+        catalog = {}
+        for k, v in REGISTERED_TOKENS.items():
+            item = {'path': v['path'], 'severity': v['severity'], 'synthetic': True}
+            if k in LIVE_DECOYS:
+                item['paths'] = live_decoy_paths(v)
+                if v.get('fallback_path'):
+                    item['fallback_path'] = v['fallback_path']
+            catalog[k] = item
+        return catalog
 
     @app.get('/alerts',dependencies=auth)
     def honeytoken_alerts(limit:int=Query(100,ge=1,le=1000)):

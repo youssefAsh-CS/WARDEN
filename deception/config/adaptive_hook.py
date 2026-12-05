@@ -160,7 +160,8 @@ class LiveSession:
         self.paths = {}
         self.visited = state.visited
         self.applying = False
-        self.directories = {directory for _, path, _ in decoys.values()
+        self.directories = {directory for _, paths, _, _ in decoys.values()
+                            for path in paths
                             for directory in self.parents(path)}
 
     @property
@@ -268,27 +269,36 @@ class LiveSession:
         self.rank = rank
         self.applying = True
         try:
-            for token, (target_profile, path, contents) in self.decoys.items():
-                if (LIVE_RANK.get(target_profile, 0) <= rank and token not in self.state.dropped
-                        and self.drop(path, contents, user, contents_index, realfile_index)):
-                    self.state.dropped.add(token)
-                    self.paths[path] = (token, contents)
-                    events.dispatch('warden.session.adapted', '', profile=target_profile, token_id=token,
-                                    username=user.username)
+            for token, (target_profile, candidate_paths, fallback_path, contents) in self.decoys.items():
+                if LIVE_RANK.get(target_profile, 0) <= rank and token not in self.state.dropped:
+                    chosen = self.drop_decoy(candidate_paths, fallback_path, contents, user, contents_index, realfile_index)
+                    if chosen:
+                        self.state.dropped.add(token)
+                        self.paths[chosen] = (token, contents)
+                        events.dispatch('warden.session.adapted', '', profile=target_profile, token_id=token,
+                                        path=chosen, username=user.username)
         finally:
             self.applying = False
 
-    def drop(self, path, contents, user, contents_index, realfile_index):
+    def drop_decoy(self, candidate_paths, fallback_path, contents, user, contents_index, realfile_index):
+        for path in candidate_paths:
+            if self.drop(path, contents, user, contents_index, realfile_index, allow_visited=False):
+                return path
+        if fallback_path and self.drop(fallback_path, contents, user, contents_index, realfile_index, allow_visited=True):
+            return fallback_path
+        return None
+
+    def drop(self, path, contents, user, contents_index, realfile_index, allow_visited=False):
         fs = self.fs
         parent = posixpath.dirname(path)
-        if parent in self.visited or fs.lexists(path) or path in fs.generated_files:
+        if (not allow_visited and parent in self.visited) or fs.lexists(path) or path in fs.generated_files:
             return False
         missing = []
         for directory in reversed(list(self.parents(path))):
             if fs.lexists(directory):
                 if fs.islink(directory) or not fs.isdir(directory):
                     return False
-            elif directory in self.visited or posixpath.dirname(directory) in self.visited:
+            elif not allow_visited and (directory in self.visited or posixpath.dirname(directory) in self.visited):
                 return False
             else:
                 missing.append(directory)
@@ -312,6 +322,15 @@ class LiveSession:
         return True
 
 
+def _validate_decoy_path(path, *, tmp_only=False):
+    if (not isinstance(path, str) or not path.startswith('/') or path.startswith('//')
+            or path != posixpath.normpath(path) or posixpath.dirname(path) == '/'
+            or path == '/opt/warden' or path.startswith('/opt/warden/')):
+        raise ValueError('Invalid live decoy in operator catalog')
+    if tmp_only and posixpath.dirname(path) != '/tmp':
+        raise ValueError('Live decoy fallback must reside directly under /tmp')
+
+
 def install():
     from cowrie.shell.protocol import HoneyPotBaseProtocol
     from cowrie.shell.fs import A_CONTENTS, A_REALFILE
@@ -322,12 +341,21 @@ def install():
     token_paths = {v['path']: k for k,v in catalog['tokens'].items()}
     live_decoys = {}
     for token, entry in catalog.get('live_decoys', {}).items():
-        path = entry['path']
-        if (entry['profile'] not in LIVE_RANK or not path.startswith('/') or path.startswith('//')
-                or path != posixpath.normpath(path) or posixpath.dirname(path) == '/'
-                or path == '/opt/warden' or path.startswith('/opt/warden/')):
+        if entry.get('profile') not in LIVE_RANK:
             raise ValueError('Invalid live decoy in operator catalog')
-        live_decoys[token] = (entry['profile'], path, entry['contents'].encode('utf-8'))
+        raw_paths = entry.get('paths')
+        if raw_paths is None:
+            candidate_paths = [entry['path']]
+        elif isinstance(raw_paths, list) and raw_paths:
+            candidate_paths = list(dict.fromkeys(raw_paths))
+        else:
+            raise ValueError('Invalid live decoy in operator catalog')
+        for path in candidate_paths:
+            _validate_decoy_path(path)
+        fallback_path = entry.get('fallback_path')
+        if fallback_path is not None:
+            _validate_decoy_path(fallback_path, tmp_only=True)
+        live_decoys[token] = (entry['profile'], tuple(candidate_paths), fallback_path, entry['contents'].encode('utf-8'))
     original_command = HoneyPotBaseProtocol.call_command
 
     def connect(self):

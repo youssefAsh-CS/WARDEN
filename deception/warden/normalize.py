@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from .behavior import actor_key, command_signals, LIVE_DECOYS, MANIFEST, REGISTERED_TOKENS
+from .behavior import actor_key, command_signals, live_decoy_paths, LIVE_DECOYS, MANIFEST, REGISTERED_TOKENS
 
 MAX_LINE = 65536
 EVENTS = {
@@ -115,8 +115,16 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
         if (synthetic or not item.session or not isinstance(token, str) or token not in LIVE_DECOYS
                 or raw.get('profile') != LIVE_DECOYS[token]['profile']):
             raise ValueError('Invalid live session adaptation')
+        allowed_paths = live_decoy_paths(LIVE_DECOYS[token])
+        raw_path = raw.get('path')
+        if raw_path is None:
+            decoy_path = LIVE_DECOYS[token]['path']
+        elif isinstance(raw_path, str) and raw_path in allowed_paths:
+            decoy_path = raw_path
+        else:
+            raise ValueError('Invalid live session adaptation path')
         result['warden'].update(profile=LIVE_DECOYS[token]['profile'], honeytoken_id=token,
-                                decoy_path=LIVE_DECOYS[token]['path'])
+                                decoy_path=decoy_path)
     if code == 'warden.profile.snapshot':
         if raw.get('profile') not in MANIFEST['profiles'] or raw.get('application_status') not in {'applied_pending_verification', 'failed', 'baseline'}:
             raise ValueError('Invalid profile snapshot')

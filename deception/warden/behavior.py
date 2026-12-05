@@ -8,10 +8,21 @@ from pathlib import Path
 
 CONFIG = Path(__file__).resolve().parent.parent / 'config'
 MANIFEST = json.loads((CONFIG / 'deception_profiles.json').read_text(encoding='utf-8'))
+def live_decoy_paths(entry):
+    candidates = list(entry.get('paths') or [entry['path']])
+    fallback = entry.get('fallback_path')
+    if fallback and fallback not in candidates:
+        candidates.append(fallback)
+    return candidates
+
+
 TOKENS = MANIFEST['tokens']
 LIVE_DECOYS = MANIFEST['live_decoys']
 REGISTERED_TOKENS = {**TOKENS, **LIVE_DECOYS}
-TOKEN_NAMES = {posixpath.basename(v['path']): k for k, v in REGISTERED_TOKENS.items()}
+TOKEN_NAMES = {posixpath.basename(v['path']): k for k, v in TOKENS.items()}
+for _token_id, _entry in LIVE_DECOYS.items():
+    for _candidate_path in live_decoy_paths(_entry):
+        TOKEN_NAMES[posixpath.basename(_candidate_path)] = _token_id
 TECHNIQUES = {'password_guessing': ['T1110.001'], 'system_discovery': ['T1082'],
               'file_discovery': ['T1083'], 'credential_seeking': ['T1552.001'],
               'honeytoken_interaction': [], 'unknown': []}

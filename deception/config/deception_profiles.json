@@ -12,7 +12,31 @@
     "high-risk": {"hostname": "warden-vault", "extra_files": {"/opt/warden/recovery_plan.txt": "WARDEN HIGH-RISK FICTIONAL LAB\nIllustrative recovery records only.\n", "/opt/warden/service_accounts.txt": "WARDEN HIGH-RISK FICTIONAL LAB\nfictional_service:INERT-DECOY-ONLY\n"}, "description": "Session-private vault hostname and two additional fictional lures."}
   },
   "live_decoys": {
-    "nightly_db_env": {"profile": "enhanced", "path": "/var/backups/nightly_db.env", "severity": "high", "contents": "# WARDEN FICTIONAL LAB ONLY\nDB_HOST=192.0.2.85\nDB_USER=fictional_archive\nDB_PASSWORD=INERT-DECOY-ONLY\n"},
-    "service_tokens": {"profile": "high-risk", "path": "/var/backups/service_tokens.txt", "severity": "high", "contents": "WARDEN FICTIONAL LAB ONLY\nService host: 198.51.100.42\nService token: FICTIONAL-NOT-VALID\n"}
+    "nightly_db_env": {
+      "profile": "enhanced",
+      "path": "/var/backups/nightly_db.env",
+      "paths": [
+        "/var/backups/nightly_db.env",
+        "/srv/backups/nightly_db.env",
+        "/var/lib/ops/nightly_db.env",
+        "/etc/ops/nightly_db.env"
+      ],
+      "fallback_path": "/tmp/cron-db-backup.env",
+      "severity": "high",
+      "contents": "# WARDEN FICTIONAL LAB ONLY\nDB_HOST=192.0.2.85\nDB_USER=fictional_archive\nDB_PASSWORD=INERT-DECOY-ONLY\n"
+    },
+    "service_tokens": {
+      "profile": "high-risk",
+      "path": "/srv/deploy/service_tokens.txt",
+      "paths": [
+        "/srv/deploy/service_tokens.txt",
+        "/var/spool/ops/service_tokens.txt",
+        "/var/backups/service_tokens.txt",
+        "/usr/local/etc/ops/service_tokens.txt"
+      ],
+      "fallback_path": "/tmp/cron-service-sync.env",
+      "severity": "high",
+      "contents": "WARDEN FICTIONAL LAB ONLY\nService host: 198.51.100.42\nService token: FICTIONAL-NOT-VALID\n"
+    }
   }
 }

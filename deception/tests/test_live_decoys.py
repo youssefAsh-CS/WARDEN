@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 from config import adaptive_hook
 from warden.api import create_app
-from warden.behavior import CONFIG, LIVE_DECOYS, file_hashes
+from warden.behavior import CONFIG, LIVE_DECOYS, file_hashes, live_decoy_paths
 from warden.collector import Collector
 from warden.normalize import normalize
 from warden.settings import Settings
@@ -22,7 +22,11 @@ KEY = b'live-decoy-test-privacy-key'
 ENHANCED = 'nightly_db_env'
 HIGH_RISK = 'service_tokens'
 NIGHTLY = LIVE_DECOYS[ENHANCED]['path']
+NIGHTLY_ALT = LIVE_DECOYS[ENHANCED]['paths'][1]
+NIGHTLY_FALLBACK = LIVE_DECOYS[ENHANCED]['fallback_path']
 SERVICE = LIVE_DECOYS[HIGH_RISK]['path']
+SERVICE_ALT = LIVE_DECOYS[HIGH_RISK]['paths'][1]
+SERVICE_FALLBACK = LIVE_DECOYS[HIGH_RISK]['fallback_path']
 BACKUPS = posixpath.dirname(NIGHTLY)
 CONTENTS, REALFILE = 0, 1
 
@@ -137,19 +141,24 @@ def test_adaptation_rejects_unregistered_and_mismatched_values(fields):
 
 
 def test_adaptation_is_live_only_and_uses_catalog_path():
-    event = raw('live-id', 'warden.session.adapted', token_id=ENHANCED, profile='enhanced', path='/untrusted')
+    untrusted = raw('live-id', 'warden.session.adapted', token_id=ENHANCED, profile='enhanced', path='/untrusted')
     with pytest.raises(ValueError):
-        normalize(event, KEY, synthetic=True)
-    result = normalize(event, KEY)
-    assert result['warden']['decoy_path'] == NIGHTLY
-    assert '/untrusted' not in json.dumps(result)
+        normalize(untrusted, KEY, synthetic=True)
+    with pytest.raises(ValueError):
+        normalize(untrusted, KEY)
+    defaulted = normalize(raw('live-id', 'warden.session.adapted', token_id=ENHANCED, profile='enhanced'), KEY)
+    assert defaulted['warden']['decoy_path'] == NIGHTLY
+    alt = normalize(raw('live-id', 'warden.session.adapted', token_id=ENHANCED, profile='enhanced', path=NIGHTLY_ALT), KEY)
+    assert alt['warden']['decoy_path'] == NIGHTLY_ALT
+    fb = normalize(raw('live-id', 'warden.session.adapted', token_id=ENHANCED, profile='enhanced', path=NIGHTLY_FALLBACK), KEY)
+    assert fb['warden']['decoy_path'] == NIGHTLY_FALLBACK
 
 
 class FakeFS:
     """Subset of Cowrie's virtual FS, including lexical checks and directory aliases."""
 
     def __init__(self):
-        self.dirs = {path: [] for path in ('/', '/home', '/home/user', '/opt', '/var', BACKUPS)}
+        self.dirs = {path: [] for path in ('/', '/home', '/home/user', '/opt', '/var', BACKUPS, '/tmp')}
         self.files = {}
         self.links = {}
         self.generated_files = {}
@@ -334,12 +343,14 @@ def test_visited_directory_is_never_mutated(adapter, inspection):
         del protocol.fs.links['/alias']
     else:
         assert protocol.fs.get_path(BACKUPS) == []
-    before = protocol.fs.newcount
     for profile in ('enhanced', 'high-risk'):
         publish(profile)
         protocol.run()
+    # Visited /var/backups is never mutated; drops automatically pick unvisited fallback directories.
     assert protocol.fs.listdir(BACKUPS) == []
-    assert protocol.fs.newcount == before and drops(protocol) == []
+    assert protocol.fs.exists(NIGHTLY_ALT)
+    assert protocol.fs.exists(SERVICE)
+    assert drops(protocol) == [ENHANCED, HIGH_RISK]
 
 
 def test_missing_parents_are_created_only_below_unvisited_directories(adapter):
@@ -354,7 +365,9 @@ def test_missing_parents_are_created_only_below_unvisited_directories(adapter):
     assert first.fs.isdir(BACKUPS) and first.fs.exists(NIGHTLY)
     publish('high-risk', session='second')
     second.run()
-    assert not second.fs.lexists(BACKUPS) and drops(second) == []
+    # /var was visited so /var/backups is never created; drops land in unvisited /srv/* paths instead.
+    assert not second.fs.lexists(BACKUPS)
+    assert second.fs.exists(NIGHTLY_ALT) and second.fs.exists(SERVICE)
 
 
 def test_ssh_channels_with_same_session_share_directory_history(adapter):
@@ -366,7 +379,7 @@ def test_ssh_channels_with_same_session_share_directory_history(adapter):
     publish('enhanced')
     next_channel.connectionMade()
     next_channel.run()
-    assert not first.fs.exists(NIGHTLY) and drops(first) == []
+    assert not first.fs.exists(NIGHTLY) and first.fs.exists(NIGHTLY_ALT)
 
 
 def test_collision_and_symlink_parent_are_not_changed(adapter):
@@ -381,8 +394,9 @@ def test_collision_and_symlink_parent_are_not_changed(adapter):
     first.run()
     publish('enhanced', session='second')
     second.run()
-    assert first.fs.files[NIGHTLY] == [b'original file', None]
-    assert not second.fs.exists(NIGHTLY) and drops(first) == drops(second) == []
+    # Existing file and symlink parent stay untouched; drop safely falls back to candidate #2.
+    assert first.fs.files[NIGHTLY] == [b'original file', None] and first.fs.exists(NIGHTLY_ALT)
+    assert second.fs.islink(BACKUPS) and not second.fs.exists('/opt/warden/nightly_db.env') and second.fs.exists(NIGHTLY_ALT)
 
 
 def test_failed_drop_rolls_back_created_directories(adapter, monkeypatch):
@@ -506,7 +520,7 @@ def test_second_channel_with_fresh_fs_keeps_history_and_initial_snapshot(adapter
     snapshots = [row for row in first.events.rows if row['eventid'] == 'warden.profile.snapshot']
     assert len(snapshots) == 1
     second_channel.run()
-    assert not second_channel.fs.exists(NIGHTLY) and drops(first) == []
+    assert not second_channel.fs.exists(NIGHTLY) and second_channel.fs.exists(NIGHTLY_ALT)
 
     # Defense-in-depth: Store ignores a duplicate snapshot for an already-snapshotted session.
     store = Store(tmp_path / 'snap.sqlite3')
@@ -543,7 +557,86 @@ def test_recursive_traversal_marks_descendant_decoy_directories_visited(adapter,
     for profile in ('enhanced', 'high-risk'):
         publish(profile)
         protocol.run()
-    assert not protocol.fs.exists(NIGHTLY) and not protocol.fs.exists(SERVICE) and drops(protocol) == []
+    # Nothing under visited /var is mutated; drops land in unvisited /srv/* directories instead.
+    assert not protocol.fs.exists(NIGHTLY) and protocol.fs.listdir(BACKUPS) == []
+    assert protocol.fs.exists(NIGHTLY_ALT) and protocol.fs.exists(SERVICE)
+
+
+def test_find_root_uses_tmp_fallback_and_confirmed_read_works(adapter, tmp_path, monkeypatch):
+    settings = Settings(tmp_path / 'data', tmp_path / 'logs')
+    app = create_app(settings)
+    store = app.state.store
+    monkeypatch.setattr(adaptive_hook, 'CONTROL', store.control)
+    settings.logs.mkdir()
+    log = settings.logs / 'cowrie.json'
+    collector = Collector(store, settings.logs, settings.privacy_key)
+    protocol = adapter('find-root-id')
+    protocol.connectionMade()
+
+    def replay():
+        with log.open('a', encoding='utf-8') as file:
+            for row in protocol.events.rows:
+                file.write(json.dumps(row) + '\n')
+        protocol.events.rows.clear()
+        assert collector.poll() > 0
+
+    # Attacker scans the entire filesystem first, marking every regular candidate directory visited.
+    protocol.run('find', '/')
+    protocol.events.dispatch('cowrie.command.input', '', input='cat /etc/shadow')
+    replay()
+    protocol.run('echo', 'next')
+    assert not any(protocol.fs.exists(p) for p in LIVE_DECOYS[ENHANCED]['paths'])
+    assert protocol.fs.exists(NIGHTLY_FALLBACK)
+    # Reading the /tmp fallback decoy triggers both attempted_access and confirmed read alerts.
+    contents = LIVE_DECOYS[ENHANCED]['contents'].encode()
+    assert protocol.run('cat', NIGHTLY_FALLBACK) == contents
+    replay()
+    protocol.run('echo', 'high')
+    assert not any(protocol.fs.exists(p) for p in LIVE_DECOYS[HIGH_RISK]['paths'])
+    assert protocol.fs.exists(SERVICE_FALLBACK)
+    assert protocol.run('cat', SERVICE_FALLBACK) == LIVE_DECOYS[HIGH_RISK]['contents'].encode()
+    replay()
+
+    sid = store.sessions()[0]['id']
+    assert [(d['token_id'], d['path']) for d in store.adaptations(sid)] == [
+        (ENHANCED, NIGHTLY_FALLBACK),
+        (HIGH_RISK, SERVICE_FALLBACK),
+    ]
+    alerts = {(a['token_id'], a['interaction']) for a in store.alerts()}
+    assert (ENHANCED, 'attempted_access') in alerts and (ENHANCED, 'read_confirmed') in alerts
+    assert (HIGH_RISK, 'attempted_access') in alerts and (HIGH_RISK, 'read_confirmed') in alerts
+
+
+def test_tmp_fallback_never_overwrites_existing_file_or_follows_symlink(adapter):
+    publish(enabled=False)
+    first, second = adapter('fb-collision'), adapter('fb-symlink')
+    for p in (first, second):
+        p.connectionMade()
+        p.run('find', '/')
+    first.fs.files[NIGHTLY_FALLBACK] = [b'keep-me', None]
+    del second.fs.dirs['/tmp']
+    second.fs.links['/tmp'] = '/opt/warden'
+    publish('enhanced', session='fb-collision')
+    first.run()
+    publish('enhanced', session='fb-symlink')
+    second.run()
+    assert first.fs.files[NIGHTLY_FALLBACK] == [b'keep-me', None] and drops(first) == []
+    assert second.fs.islink('/tmp') and not second.fs.exists('/opt/warden/cron-db-backup.env') and drops(second) == []
+
+
+def test_reading_enhanced_decoy_in_backups_still_drops_high_risk_in_separate_dir(adapter):
+    publish()
+    protocol = adapter('two-step')
+    protocol.connectionMade()
+    publish('enhanced', session='two-step')
+    protocol.run('ls', BACKUPS)
+    assert protocol.fs.exists(NIGHTLY)
+    assert protocol.run('cat', NIGHTLY) == LIVE_DECOYS[ENHANCED]['contents'].encode()
+    # Now /var/backups is visited, and high-risk escalates: service_tokens drops into unvisited /srv/deploy!
+    publish('high-risk', session='two-step')
+    protocol.run('echo', 'still-here')
+    assert protocol.fs.exists(SERVICE) and not protocol.fs.exists('/var/backups/service_tokens.txt')
+    assert drops(protocol) == [ENHANCED, HIGH_RISK]
 
 
 def test_control_size_cap_and_nonblocking_cached_refresh(adapter, monkeypatch):
