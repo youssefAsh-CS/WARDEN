@@ -652,11 +652,22 @@ def test_control_size_cap_and_nonblocking_cached_refresh(adapter, monkeypatch):
     publish('enhanced')
     expected = adaptive_hook.read_control()
     monkeypatch.setattr(adaptive_hook, '_background_refresher', SimpleNamespace(running=True))
-    def forbid_stat(*args, **kwargs):
-        raise AssertionError('Reactor thread must not synchronously stat control.json')
-    monkeypatch.setattr(type(adaptive_hook.CONTROL), 'stat', forbid_stat)
-    assert adaptive_hook.get_control() is expected
-    assert protocol.run() == 'ran' and protocol.fs.exists(NIGHTLY)
+    with monkeypatch.context() as no_io:
+        def forbid_stat(*args, **kwargs):
+            raise AssertionError('Reactor thread must not synchronously stat control.json')
+        no_io.setattr(type(adaptive_hook.CONTROL), 'stat', forbid_stat)
+        assert adaptive_hook.get_control() is expected
+        assert protocol.run() == 'ran' and protocol.fs.exists(NIGHTLY)
+
+    # Single-flight refresh schedules only one worker at a time and resets cleanly afterward.
+    scheduled = []
+    fake_reactor = SimpleNamespace(callInThread=lambda fn: scheduled.append(fn))
+    adaptive_hook._schedule_control_refresh(fake_reactor)
+    adaptive_hook._schedule_control_refresh(fake_reactor)
+    assert len(scheduled) == 1
+    scheduled[0]()
+    adaptive_hook._schedule_control_refresh(fake_reactor)
+    assert len(scheduled) == 2
 
 
 def test_stale_dashboard_toggle_cannot_overwrite_baseline_mode(tmp_path):

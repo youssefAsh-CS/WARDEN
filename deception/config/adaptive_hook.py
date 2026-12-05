@@ -5,6 +5,7 @@ import os
 import posixpath
 import secrets
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -16,39 +17,43 @@ MAX_CONTROL_BYTES = 262_144
 CONTROL_REFRESH_SECONDS = 0.25
 DIRECTORY_COMMANDS = {'cd', 'ls', 'find', 'stat', 'du', 'tree', 'test', '[', 'readlink', 'file', 'df', 'grep', 'egrep', 'fgrep', 'rg'}
 RECURSIVE_COMMANDS = {'find', 'du', 'tree'}
+_control_lock = threading.Lock()
+_refresh_lock = threading.Lock()
 
 
 def read_control():
     global control_signature, cached_control, control_loaded
-    try:
-        info = CONTROL.stat()
-        signature = info.st_mtime_ns, info.st_size
-        if info.st_size > MAX_CONTROL_BYTES:
-            cached_control = {}
-            control_signature = signature
-            control_loaded = True
-            return cached_control
-        if signature != control_signature:
-            with CONTROL.open('rb') as stream:
-                info = os.fstat(stream.fileno())
-                signature = info.st_mtime_ns, info.st_size
-                if info.st_size > MAX_CONTROL_BYTES:
-                    parsed = None
-                else:
-                    raw = stream.read(MAX_CONTROL_BYTES + 1)
-                    if len(raw) > MAX_CONTROL_BYTES:
+    with _control_lock:
+        try:
+            info = CONTROL.stat()
+            signature = info.st_mtime_ns, info.st_size
+            if info.st_size > MAX_CONTROL_BYTES:
+                cached_control = {}
+                control_signature = signature
+                control_loaded = True
+                return cached_control
+            if signature != control_signature:
+                with CONTROL.open('rb') as stream:
+                    info = os.fstat(stream.fileno())
+                    signature = info.st_mtime_ns, info.st_size
+                    if info.st_size > MAX_CONTROL_BYTES:
                         parsed = None
                     else:
-                        try:
-                            parsed = json.loads(raw.decode('utf-8'))
-                        except (ValueError, UnicodeError, RecursionError):
+                        raw = stream.read(MAX_CONTROL_BYTES + 1)
+                        if len(raw) > MAX_CONTROL_BYTES:
                             parsed = None
-            cached_control = parsed if isinstance(parsed, dict) else {}
-            control_signature = signature
-        control_loaded = True
-    except OSError:
-        control_signature, cached_control, control_loaded = None, {}, False
-    return cached_control
+                        else:
+                            try:
+                                parsed = json.loads(raw.decode('utf-8'))
+                            except (ValueError, UnicodeError, RecursionError):
+                                parsed = None
+                cached_control = parsed if isinstance(parsed, dict) else {}
+                control_signature = signature
+            control_loaded = True
+        except OSError:
+            control_signature, cached_control = None, {}
+            control_loaded = True
+        return cached_control
 
 
 def _refresh_control_worker():
@@ -56,18 +61,21 @@ def _refresh_control_worker():
     try:
         read_control()
     finally:
-        _refresh_inflight = False
+        with _refresh_lock:
+            _refresh_inflight = False
 
 
 def _schedule_control_refresh(reactor):
     global _refresh_inflight
-    if _refresh_inflight:
-        return
-    _refresh_inflight = True
+    with _refresh_lock:
+        if _refresh_inflight:
+            return
+        _refresh_inflight = True
     try:
         reactor.callInThread(_refresh_control_worker)
     except Exception:
-        _refresh_inflight = False
+        with _refresh_lock:
+            _refresh_inflight = False
 
 
 def start_control_refresher():
