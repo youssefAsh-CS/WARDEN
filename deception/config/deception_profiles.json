@@ -1,10 +1,12 @@
 {
   "version": 1,
   "tokens": {
-    "backup_credentials": {"path": "/opt/warden/backup_credentials.txt", "severity": "high", "contents": "WARDEN FICTIONAL LAB ONLY\nbackup_user=demo_backup\nbackup_password=FICTIONAL-NOT-VALID-1942\n"},
-    "database_config": {"path": "/opt/warden/database_config.ini", "severity": "high", "contents": "; WARDEN FICTIONAL LAB ONLY\n[database]\nhost=192.0.2.25\nuser=fictional_db\npassword=NOT-A-REAL-CREDENTIAL\n"},
-    "internal_network": {"path": "/opt/warden/internal_network.txt", "severity": "medium", "contents": "WARDEN FICTIONAL LAB ONLY\nDocumentation-only addresses: 192.0.2.0/24 and 198.51.100.0/24.\nNo actual targets or services exist.\n"},
-    "admin_notes": {"path": "/opt/warden/admin_notes.txt", "severity": "medium", "contents": "WARDEN FICTIONAL LAB ONLY\nSynthetic maintenance note: backup manifests are stored in /opt/warden.\n"}
+    "backup_credentials": {"path": "/opt/warden/backup_credentials.txt", "severity": "high", "profiles": ["standard", "enhanced", "high-risk"], "contents": "WARDEN FICTIONAL LAB ONLY\nbackup_user=demo_backup\nbackup_password=FICTIONAL-NOT-VALID-1942\n"},
+    "database_config": {"path": "/opt/warden/database_config.ini", "severity": "high", "profiles": ["standard", "enhanced", "high-risk"], "contents": "; WARDEN FICTIONAL LAB ONLY\n[database]\nhost=192.0.2.25\nuser=fictional_db\npassword=NOT-A-REAL-CREDENTIAL\n"},
+    "internal_network": {"path": "/opt/warden/internal_network.txt", "severity": "medium", "profiles": ["standard", "enhanced", "high-risk"], "contents": "WARDEN FICTIONAL LAB ONLY\nDocumentation-only addresses: 192.0.2.0/24 and 198.51.100.0/24.\nNo actual targets or services exist.\n"},
+    "admin_notes": {"path": "/opt/warden/admin_notes.txt", "severity": "medium", "profiles": ["standard", "enhanced", "high-risk"], "contents": "WARDEN FICTIONAL LAB ONLY\nSynthetic maintenance note: backup manifests are stored in /opt/warden.\n"},
+    "recovery_plan": {"path": "/opt/warden/recovery_plan.txt", "severity": "medium", "profiles": ["enhanced", "high-risk"]},
+    "service_accounts": {"path": "/opt/warden/service_accounts.txt", "severity": "high", "profiles": ["high-risk"]}
   },
   "profiles": {
     "standard": {"hostname": null, "extra_files": {}, "description": "Four inert synthetic decoy files; configured hostname retained."},

@@ -102,7 +102,7 @@ def marker_and_proof():
         marker=shell.marker()
         from warden.behavior import profile_files
         hashes={}
-        for path,expected in profile_files(marker['warden_profile']).items():
+        for path,expected in profile_files(marker['warden_profile'], marker['nonce']).items():
             output=shell.run('cat '+path)
             if expected not in output:raise AssertionError('Actual decoy bytes did not match the manifest')
             # Hash the exact bytes independently recovered from the SSH output.

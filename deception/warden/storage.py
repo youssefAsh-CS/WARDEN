@@ -10,10 +10,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .controller import choose
-from .behavior import TOKENS, file_hashes, manifest_hash
-from .risk import apply as apply_risk, load_rules, level
+from .behavior import TOKENS, file_hashes, manifest_hash, source_key
+from .normalize import nonce_digest
+from .risk import apply as apply_risk, load_rules, level, replay_explanation
 
 PUBLISH_LOCK = threading.Lock()
+PROFILE_RANK = {'standard': 0, 'enhanced': 1, 'high-risk': 2}
+ALERT_TABLE = """CREATE TABLE IF NOT EXISTS honeytoken_alerts (
+    id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, event_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL, token_id TEXT NOT NULL, interaction TEXT NOT NULL,
+    severity TEXT NOT NULL, risk_score INTEGER NOT NULL, explanation TEXT NOT NULL,
+    synthetic INTEGER NOT NULL, origin_session_id TEXT NOT NULL DEFAULT '',
+    UNIQUE(event_id,token_id,interaction,origin_session_id))"""
 
 
 class Store:
@@ -53,14 +61,19 @@ class Store:
                   id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, event_id TEXT UNIQUE NOT NULL,
                   timestamp TEXT NOT NULL, before_score INTEGER NOT NULL, score INTEGER NOT NULL,
                   delta INTEGER NOT NULL, explanation TEXT NOT NULL, decision_ms REAL NOT NULL);
-                CREATE TABLE IF NOT EXISTS honeytoken_alerts (
-                  id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, event_id TEXT NOT NULL,
-                  timestamp TEXT NOT NULL, token_id TEXT NOT NULL, interaction TEXT NOT NULL,
-                  severity TEXT NOT NULL, risk_score INTEGER NOT NULL, explanation TEXT NOT NULL,
-                  synthetic INTEGER NOT NULL, UNIQUE(event_id,token_id,interaction));
                 CREATE TABLE IF NOT EXISTS actor_profiles (
                   actor_key TEXT PRIMARY KEY, profile TEXT NOT NULL, decision_id INTEGER NOT NULL,
                   timestamp TEXT NOT NULL, expires REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS source_profiles (
+                  source_key TEXT PRIMARY KEY, profile TEXT NOT NULL, decision_id INTEGER NOT NULL,
+                  timestamp TEXT NOT NULL, expires REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS issued_honeytokens (
+                  id INTEGER PRIMARY KEY, origin_session_id TEXT NOT NULL, actor_key TEXT, source_key TEXT,
+                  token_id TEXT NOT NULL, profile TEXT NOT NULL, user_hmac TEXT NOT NULL,
+                  pass_hmac TEXT NOT NULL, decoy_user_key TEXT NOT NULL, synthetic INTEGER NOT NULL,
+                  issued_at TEXT NOT NULL, expires REAL NOT NULL, UNIQUE(origin_session_id,token_id));
+                CREATE INDEX IF NOT EXISTS issued_pass ON issued_honeytokens(synthetic,pass_hmac);
+                CREATE INDEX IF NOT EXISTS issued_user ON issued_honeytokens(synthetic,user_hmac);
                 CREATE TABLE IF NOT EXISTS profile_snapshots (
                   session_id TEXT PRIMARY KEY, profile TEXT NOT NULL, decision_id INTEGER,
                   nonce TEXT NOT NULL, manifest_hash TEXT NOT NULL, application_status TEXT NOT NULL,
@@ -68,13 +81,23 @@ class Store:
                 CREATE TABLE IF NOT EXISTS engine_settings (name TEXT PRIMARY KEY,value TEXT NOT NULL);
                 INSERT OR IGNORE INTO engine_settings VALUES ('mode','enhanced');
             """)
+            db.execute('BEGIN IMMEDIATE')
+            db.execute(ALERT_TABLE)
+            if 'origin_session_id' not in {row['name'] for row in db.execute('PRAGMA table_info(honeytoken_alerts)')}:
+                db.execute('ALTER TABLE honeytoken_alerts RENAME TO previous_honeytoken_alerts')
+                db.execute(ALERT_TABLE)
+                db.execute('''INSERT INTO honeytoken_alerts
+                              (id,session_id,event_id,timestamp,token_id,interaction,severity,risk_score,explanation,synthetic)
+                              SELECT * FROM previous_honeytoken_alerts''')
+                db.execute('DROP TABLE previous_honeytoken_alerts')
+            db.execute('CREATE INDEX IF NOT EXISTS alerts_session ON honeytoken_alerts(session_id,interaction)')
             columns = {
                 'sessions': {'risk_score':'INTEGER NOT NULL DEFAULT 0', 'risk_level':"TEXT NOT NULL DEFAULT 'LOW'",
                              'behaviors':"TEXT NOT NULL DEFAULT '[]'", 'techniques':"TEXT NOT NULL DEFAULT '[]'",
                              'actor_key':'TEXT', 'source_ip':'TEXT', 'desired_profile':"TEXT NOT NULL DEFAULT 'standard'"},
                 'decisions': {'application_status':"TEXT NOT NULL DEFAULT 'simulated'", 'timestamp':'TEXT',
                               'actor_key':'TEXT', 'applied_session_id':'TEXT', 'verified_at':'TEXT',
-                              'verification_method':'TEXT'},
+                              'verification_method':'TEXT', 'source_key':'TEXT'},
             }
             for table, additions in columns.items():
                 existing = {x['name'] for x in db.execute(f'PRAGMA table_info({table})')}
@@ -96,11 +119,38 @@ class Store:
     def count(self, db, name: str, amount: int = 1):
         db.execute("INSERT INTO counters VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=value+excluded.value", (name, amount))
 
+    @staticmethod
+    def credential_replays(db, observed, synthetic, now):
+        users, passwords = set(observed['user_hmacs']), set(observed['pass_hmacs'])
+        if not (users or passwords):
+            return []
+        queries = []
+        parameters = []
+        for column, hashes in (('user_hmac', users), ('pass_hmac', passwords)):
+            if hashes:
+                queries.append(f'''SELECT id,token_id,origin_session_id,user_hmac,pass_hmac FROM issued_honeytokens
+                                   WHERE synthetic=? AND expires>? AND {column} IN ({','.join('?' for _ in hashes)})''')
+                parameters.extend((synthetic, now, *hashes))
+        rows = db.execute(' UNION '.join(queries) + ' ORDER BY id', parameters)
+        replays = []
+        for row in rows:  # Each row is unique per token and origin, even when both fingerprints match.
+            pass_match = row['pass_hmac'] in passwords
+            if pass_match:
+                match_type = 'credential_pair' if row['user_hmac'] in users else 'password'
+            else:
+                match_type = 'username'
+            replays.append(dict(token_id=row['token_id'], origin_session_id=row['origin_session_id'],
+                                match_type=match_type, via=observed['via']))
+        return replays
+
     def insert(self, db, event: dict) -> bool:
         started = time.perf_counter_ns()
-        sid = event["warden"].get("session_id")
+        transient = event['warden']
+        w = {key: value for key, value in transient.items() if not key.startswith('_')}
+        event = {**event, 'warden': w}
+        sid, synthetic = w.get('session_id'), int(w['synthetic'])
         inserted = db.execute("INSERT OR IGNORE INTO events(id,session_id,synthetic,document) VALUES (?,?,?,?)",
-                              (event["event"]["id"], sid, int(event["warden"]["synthetic"]), json.dumps(event))).rowcount
+                              (event['event']['id'], sid, synthetic, json.dumps(event))).rowcount
         self.count(db, "accepted" if inserted else "duplicates")
         if not inserted or not sid:
             return bool(inserted)
@@ -111,41 +161,59 @@ class Store:
                       first_seen=min(first_seen,excluded.first_seen), last_seen=max(last_seen,excluded.last_seen),
                       closed=max(closed,excluded.closed), event_count=event_count+1,
                       login_failures=login_failures+excluded.login_failures, commands=commands+excluded.commands""",
-                   (sid, int(event["warden"]["synthetic"]), at, at, int(action == "cowrie.session.closed"),
+                   (sid, synthetic, at, at, int(action == "cowrie.session.closed"),
                     int(action == "cowrie.login.failed"), int(action == "cowrie.command.input")))
         session = dict(db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone())
         before_score = session['risk_score']
-        actor = event['warden'].get('actor_key') or session['actor_key']
-        source = event.get('source', {}).get('ip') or session['source_ip']
+        actor = w.get('actor_key') or session['actor_key']
+        source = (event.get('source') or {}).get('ip') or session['source_ip']
+        src_key = w.get('source_key') or (source_key(source) if source else None)
+        now = time.time()
+        event_ts = datetime.fromisoformat(at.replace('Z', '+00:00')).timestamp()
         mode = db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
+        reset_row = db.execute("SELECT value FROM engine_settings WHERE name='reset_at'").fetchone()
+        reset_at = float(reset_row[0]) if reset_row else 0.0
+        token_expires = event_ts + 86400
+        if (action == 'warden.profile.snapshot' and mode == 'enhanced'
+                and w['application_status'] not in {'failed', 'baseline'}
+                and token_expires > now and (synthetic or event_ts >= reset_at)):
+            db.executemany('''INSERT INTO issued_honeytokens
+                              (origin_session_id,actor_key,source_key,token_id,profile,user_hmac,pass_hmac,
+                               decoy_user_key,synthetic,issued_at,expires) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                              ON CONFLICT(origin_session_id,token_id) DO NOTHING''',
+                           ((sid, actor, src_key, item['token_id'], w['profile'], item['user_hmac'], item['pass_hmac'],
+                             item['decoy_user_key'], synthetic, at, token_expires)
+                            for item in transient.get('_issued_credentials', [])))
+        replays = []
         if mode == 'enhanced':
+            if observed := transient.get('_observed_credentials'):
+                replays = self.credential_replays(db, observed, synthetic, now)
+                if replays:
+                    w['honeytoken_replays'] = replays
             score, labels, techniques, explanation = apply_risk(db, sid, event, session, self.rules)
         else:
             score, labels, techniques, explanation = before_score, json.loads(session['behaviors']), json.loads(session['techniques']), 'Baseline mode: scoring and adaptation disabled'
-        session.update(risk_score=score, labels=labels)
+        high_read = (mode == 'enhanced' and (
+            (action == 'warden.honeytoken.read' and TOKENS[event['warden']['honeytoken_id']]['severity'] == 'high')
+            or db.execute(
+                "SELECT 1 FROM honeytoken_alerts WHERE session_id=? AND interaction='read_confirmed' AND severity='high'",
+                (sid,),
+            ).fetchone() is not None
+        ))
+        credential_reused = mode == 'enhanced' and (bool(replays) or db.execute(
+            "SELECT 1 FROM honeytoken_alerts WHERE session_id=? AND interaction='credential_reused' LIMIT 1", (sid,),
+        ).fetchone() is not None)
+        session.update(risk_score=score, labels=labels, high_severity_read=high_read, credential_reused=credential_reused)
         profile, reason = choose(session, event)
-        synthetic = event['warden']['synthetic']
         db.execute('''UPDATE sessions SET risk_score=?,risk_level=?,behaviors=?,techniques=?,actor_key=?,source_ip=?,
                       desired_profile=?,profile=? WHERE id=?''',
                    (score, level(score), json.dumps(labels), json.dumps(techniques), actor, source, profile, profile, sid))
-        if action in {'cowrie.login.failed','cowrie.command.input','warden.honeytoken.read','warden.honeytoken.access'}:
+        if replays or action in {'cowrie.login.failed','cowrie.command.input','warden.honeytoken.read','warden.honeytoken.access'}:
             db.execute('INSERT INTO risk_history(session_id,event_id,timestamp,before_score,score,delta,explanation,decision_ms) VALUES (?,?,?,?,?,?,?,?)',
                        (sid,event['event']['id'],at,before_score,score,score-before_score,explanation,(time.perf_counter_ns()-started)/1e6))
-        previous = db.execute('SELECT * FROM actor_profiles WHERE actor_key=? AND expires>?',(actor,time.time())).fetchone() if actor else None
-        rank = {'standard':0,'enhanced':1,'high-risk':2}
         fresh = (datetime.now(timezone.utc)-datetime.fromisoformat(at.replace('Z','+00:00'))).total_seconds() < 3600
-        should_request = (profile != 'standard' and mode == 'enhanced' and fresh and
-                          (synthetic or actor) and (synthetic or not previous or rank[profile] > rank[previous['profile']]))
-        already = db.execute('SELECT 1 FROM decisions WHERE session_id=? AND profile=? AND mode=?',
-                             (sid,profile,'simulated' if synthetic else 'live')).fetchone()
-        if should_request and not already:
-            status = 'simulated' if synthetic else 'recommended'
-            cursor = db.execute('''INSERT INTO decisions(session_id,event_id,previous,profile,reason,mode,application_status,timestamp,actor_key)
-                                   VALUES (?,?,?,?,?,?,?,?,?)''',
-                                (sid,event['event']['id'],previous['profile'] if previous else 'standard',profile,reason,
-                                 'simulated' if synthetic else 'live',status,at,actor))
-            if not synthetic:
-                db.execute('INSERT OR REPLACE INTO actor_profiles VALUES (?,?,?,?,?)', (actor,profile,cursor.lastrowid,at,time.time()+3600))
+        if profile != 'standard' and mode == 'enhanced' and fresh:
+            self.record_decision(db, event['event']['id'], sid, at, now, synthetic, actor, src_key, profile, reason)
         attempts = list(event['warden'].get('honeytoken_attempts', [])) if mode == 'enhanced' else []
         if action == 'warden.honeytoken.read':
             attempts = [event['warden']['honeytoken_id']]
@@ -155,18 +223,61 @@ class Store:
                            else 'Input references a registered decoy; successful access is not established')
             db.execute('''INSERT OR IGNORE INTO honeytoken_alerts(session_id,event_id,timestamp,token_id,interaction,severity,risk_score,explanation,synthetic)
                           VALUES (?,?,?,?,?,?,?,?,?)''',
-                       (sid,event['event']['id'],at,token,interaction,TOKENS[token]['severity'],score,reason_text,int(synthetic)))
+                       (sid,event['event']['id'],at,token,interaction,TOKENS[token]['severity'],score,reason_text,synthetic))
+        for replay in replays:
+            token = replay['token_id']
+            db.execute('''INSERT OR IGNORE INTO honeytoken_alerts
+                          (session_id,event_id,timestamp,token_id,interaction,severity,risk_score,explanation,synthetic,origin_session_id)
+                          VALUES (?,?,?,?,'credential_reused',?,?,?,?,?)''',
+                       (sid,event['event']['id'],at,token,TOKENS[token]['severity'],score,replay_explanation(replay),
+                        synthetic,replay['origin_session_id']))
         if action == 'warden.profile.snapshot' and not synthetic:
-            w = event['warden']
-            db.execute('INSERT OR REPLACE INTO profile_snapshots VALUES (?,?,?,?,?,?,?,NULL)',
-                       (sid,w['profile'],w['decision_id'],w['nonce'],w['manifest_hash'],w['application_status'],at))
+            db.execute('''INSERT INTO profile_snapshots VALUES (?,?,?,?,?,?,?,NULL)
+                          ON CONFLICT(session_id) DO UPDATE SET
+                            profile=excluded.profile, decision_id=excluded.decision_id,
+                            nonce=excluded.nonce, manifest_hash=excluded.manifest_hash,
+                            application_status=excluded.application_status, timestamp=excluded.timestamp,
+                            verified_at=NULL
+                          WHERE profile_snapshots.application_status != 'applied' ''',
+                       (sid,w['profile'],w['decision_id'],w.get('nonce_digest') or w['nonce'],w['manifest_hash'],w['application_status'],at))
             if w['decision_id']:
-                db.execute("UPDATE decisions SET application_status=?,applied_session_id=? WHERE id=? AND actor_key=? AND profile=? AND application_status!='applied'",
-                           (w['application_status'],sid,w['decision_id'],actor,w['profile']))
-        event['warden'].update(risk_score=score,risk_level=level(score),behaviors=labels or ['unknown'],
-                               techniques=techniques,engine_mode=mode,decision_ms=(time.perf_counter_ns()-started)/1e6)
+                db.execute("""UPDATE decisions SET application_status=?,applied_session_id=?
+                              WHERE id=? AND profile=? AND application_status!='applied'
+                              AND (applied_session_id IS NULL OR applied_session_id=?)
+                              AND (actor_key=? OR source_key=?) AND mode='live'""",
+                           (w['application_status'],sid,w['decision_id'],w['profile'],sid,actor,src_key))
+        w.update(risk_score=score,risk_level=level(score),behaviors=labels or ['unknown'],
+                 techniques=techniques,engine_mode=mode,decision_ms=(time.perf_counter_ns()-started)/1e6)
         db.execute('UPDATE events SET document=? WHERE id=?',(json.dumps(event),event['event']['id']))
         return True
+
+    @staticmethod
+    def record_decision(db, event_id, sid, at, now, synthetic, actor, src_key, profile, reason):
+        decision_mode = 'simulated' if synthetic else 'live'
+        if db.execute('SELECT 1 FROM decisions WHERE session_id=? AND profile=? AND mode=?',
+                      (sid, profile, decision_mode)).fetchone():
+            return
+        profiles = []
+        previous = 'standard'
+        if not synthetic:
+            for table, column, key, ttl in (('actor_profiles', 'actor_key', actor, 3600),
+                                            ('source_profiles', 'source_key', src_key, 900)):
+                if key is None:
+                    continue
+                row = db.execute(f'SELECT profile FROM {table} WHERE {column}=? AND expires>?', (key, now)).fetchone()
+                profiles.append((table, key, ttl, row['profile'] if row else 'standard'))
+            upgraded = [current for _, _, _, current in profiles if PROFILE_RANK[profile] > PROFILE_RANK[current]]
+            if not upgraded:
+                return
+            previous = max(upgraded, key=lambda p: PROFILE_RANK[p])
+        cursor = db.execute('''INSERT INTO decisions
+                              (session_id,event_id,previous,profile,reason,mode,application_status,timestamp,actor_key,source_key)
+                              VALUES (?,?,?,?,?,?,?,?,?,?)''',
+                            (sid,event_id,previous,profile,reason,decision_mode,
+                             'simulated' if synthetic else 'recommended',at,actor,src_key))
+        for table, key, ttl, current in profiles:
+            if PROFILE_RANK[profile] >= PROFILE_RANK[current]:
+                db.execute(f'INSERT OR REPLACE INTO {table} VALUES (?,?,?,?,?)', (key,profile,cursor.lastrowid,at,now+ttl))
 
     def ingest(self, event: dict) -> bool:
         with self.connect() as db:
@@ -213,6 +324,9 @@ class Store:
             db.execute("UPDATE engine_settings SET value=? WHERE name='mode'",(mode,))
             if reset:
                 db.execute('DELETE FROM actor_profiles')
+                db.execute('DELETE FROM source_profiles')
+                db.execute('DELETE FROM issued_honeytokens WHERE synthetic=0')
+                db.execute("INSERT OR REPLACE INTO engine_settings VALUES ('reset_at',?)", (str(time.time()),))
         self.publish_control()
 
     def publish_control(self):
@@ -221,9 +335,19 @@ class Store:
                 # Cross-process serialization: file publication and DB snapshot share one write lock.
                 db.execute('BEGIN IMMEDIATE')
                 mode = db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
+                now = time.time()
                 actors = {x['actor_key']:dict(profile=x['profile'],decision_id=x['decision_id'],expires=x['expires'])
-                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>?',(time.time(),))}
-                value = json.dumps({'version':1,'mode':mode,'actors':actors},sort_keys=True)
+                          for x in db.execute('SELECT * FROM actor_profiles WHERE expires>?',(now,))}
+                sources = {x['source_key']:dict(profile=x['profile'],decision_id=x['decision_id'],expires=x['expires'])
+                           for x in db.execute('SELECT * FROM source_profiles WHERE expires>?',(now,))}
+                decoy_usernames = {
+                    x['decoy_user_key']: dict(profile='high-risk',decision_id=None,expires=x['expires'])
+                    for x in db.execute('''SELECT decoy_user_key,MAX(expires) AS expires FROM issued_honeytokens
+                                           WHERE synthetic=0 AND expires>? GROUP BY decoy_user_key
+                                           ORDER BY MAX(id) DESC LIMIT 2000''', (now,))
+                }
+                value = json.dumps({'version':1,'mode':mode,'actors':actors,'sources':sources,
+                                    'decoy_usernames':decoy_usernames},sort_keys=True)
                 self.control.parent.mkdir(parents=True,exist_ok=True)
                 if self.control.exists() and self.control.read_text(encoding='utf-8') == value:
                     return
@@ -270,20 +394,36 @@ class Store:
     def snapshot(self, sid):
         with self.connect() as db:
             row = db.execute('SELECT * FROM profile_snapshots WHERE session_id=?',(sid,)).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            result = dict(row)
+            result.pop('nonce', None)
+            return result
 
     def verify_profile(self, sid, nonce, hashes):
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
             snap = db.execute('SELECT * FROM profile_snapshots WHERE session_id=?',(sid,)).fetchone()
-            if not snap or snap['nonce'] != nonce or snap['application_status'] in {'failed','baseline'}:
+            if not snap or snap['nonce'] not in {nonce, nonce_digest(nonce)} or snap['application_status'] in {'failed','baseline'}:
                 raise ValueError('No matching application snapshot')
-            if hashes != file_hashes(snap['profile']) or snap['manifest_hash'] != manifest_hash(snap['profile']):
+            watermarked = (hashes == file_hashes(snap['profile'], nonce)
+                           and snap['manifest_hash'] == manifest_hash(snap['profile'], nonce))
+            legacy = (hashes == file_hashes(snap['profile'])
+                      and snap['manifest_hash'] == manifest_hash(snap['profile']))
+            if not (watermarked or legacy):
                 raise ValueError('Independent SSH file hashes do not match the requested profile')
             now = datetime.now(timezone.utc).isoformat()
             db.execute("UPDATE profile_snapshots SET application_status='applied',verified_at=? WHERE session_id=?",(now,sid))
             if snap['decision_id']:
-                db.execute("UPDATE decisions SET application_status='applied',verified_at=?,verification_method='independent_ssh_file_hashes' WHERE id=? AND applied_session_id=?",
-                           (now,snap['decision_id'],sid))
+                session = db.execute('SELECT actor_key,source_ip FROM sessions WHERE id=?', (sid,)).fetchone()
+                actor = session['actor_key'] if session else None
+                src_key = source_key(session['source_ip']) if session and session['source_ip'] else None
+                db.execute("""UPDATE decisions
+                              SET application_status='applied',applied_session_id=?,verified_at=?,
+                                  verification_method='independent_ssh_file_hashes'
+                              WHERE id=? AND profile=? AND application_status!='applied' AND mode='live'
+                              AND (applied_session_id=? OR actor_key=? OR source_key=?)""",
+                           (sid,now,snap['decision_id'],snap['profile'],sid,actor,src_key))
         return self.snapshot(sid)
 
     def decisions(self, after: int = 0, limit: int = 100):

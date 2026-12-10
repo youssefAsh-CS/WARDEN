@@ -7,6 +7,7 @@ const short=x=>x?x.slice(0,10):'—';
 const clock=x=>new Date(x).toLocaleTimeString([],{hour12:false});
 const number=x=>typeof x==='number'?x.toLocaleString():'—';
 const stateNames={applied:'Verified applied',applied_pending_verification:'Verification pending',recommended:'Recommended',failed:'Failed',simulated:'Simulated',baseline:'Baseline'};
+const confirmedInteractions={read_confirmed:'READ CONFIRMED',credential_reused:'CREDENTIAL REUSED'};
 const stateName=x=>stateNames[x]||(x?label(x):'Not observed');
 const stateClass=x=>x==='applied'?'applied':x==='failed'?'failed':x==='applied_pending_verification'?'pending':'recommended';
 
@@ -58,7 +59,7 @@ function render(data){
   $('alert-count').textContent=`${data.alerts.length} RECENT`;
   $('alerts').innerHTML=data.alerts.map(a=>`<div class="feed-item">
     <div class="feed-top"><b>${esc(label(a.token_id))}</b><span class="severity ${a.severity==='high'?'HIGH':'MEDIUM'}">${esc(a.severity)}</span></div>
-    <div class="feed-meta"><span class="interaction ${a.interaction==='read_confirmed'?'confirmed':'attempt'}">${a.interaction==='read_confirmed'?'READ CONFIRMED':'ACCESS ATTEMPT'}</span><span>RISK ${a.risk_score}</span><span class="divider">/</span><span>${clock(a.timestamp)}</span></div>
+    <div class="feed-meta"><span class="interaction ${confirmedInteractions[a.interaction]?'confirmed':'attempt'}">${confirmedInteractions[a.interaction]||'ACCESS ATTEMPT'}</span><span>RISK ${a.risk_score}</span><span class="divider">/</span><span>${clock(a.timestamp)}</span></div>
     <small>${esc(a.explanation)}</small></div>`).join('')||empty('No registered decoy interactions observed.');
   $('profiles').innerHTML=Object.entries(data.profiles).map(([name,p],i)=>`<div class="profile-card"><div class="profile-label"><b>${esc(name)}</b><small>PROFILE / ${String(i+1).padStart(2,'0')}</small></div><p>${esc(p.description)}</p></div>`).join('');
   $('decisions').innerHTML=data.decisions.slice(0,15).map(d=>`<div class="feed-item">

@@ -3,11 +3,13 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from .behavior import actor_key, command_signals, TOKENS, MANIFEST
+from .behavior import MANIFEST, TOKENS, actor_key, command_signals, decoy_user_key, session_credentials, source_key
 
 MAX_LINE = 65536
 EVENTS = {
@@ -27,6 +29,13 @@ EVENTS = {
 }
 DISCOVERY = {"whoami", "id", "uname", "ls", "pwd", "hostname", "ps", "cat"}
 DOWNLOAD = {"wget", "curl", "tftp", "ftp", "scp"}
+CREDENTIAL_USER = re.compile(r'(?:\b|(?<!\w)-[ul])((?:demo_backup|fictional_db|fictional_svc)_[0-9a-f]{6})\b')
+# Also recognize MySQL's attached -pPASSWORD syntax without hashing the option prefix.
+CREDENTIAL_PASS = re.compile(r'(?:\b|(?<!\w)-p)(FICTIONAL-(?:BK|DB|SVC)-[0-9A-F]{12})\b')
+
+
+def nonce_digest(nonce: str) -> str:
+    return hashlib.sha256(('snapshot-nonce\0' + nonce).encode('utf-8')).hexdigest()
 
 
 class RawEvent(BaseModel):
@@ -93,6 +102,15 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
         result["user"] = {"id": pseudonym(key, item.username), "name": "[REDACTED]"}
         if item.src_ip:
             result['warden']['actor_key'] = actor_key(item.src_ip, item.username)
+    if item.src_ip:
+        result['warden']['source_key'] = source_key(item.src_ip)
+    if code in {'cowrie.login.failed', 'cowrie.login.success'}:
+        password = raw.get('password')
+        result['warden']['_observed_credentials'] = dict(
+            via='login',
+            user_hmacs=[pseudonym(key, 'cred-user:' + item.username)] if item.username else [],
+            pass_hmacs=[pseudonym(key, 'cred-pass:' + password)] if isinstance(password, str) and 0 < len(password) <= 512 else [],
+        )
     if item.input is not None and code in {"cowrie.command.input", "cowrie.command.failed"}:
         words = item.input.strip().split(maxsplit=1)
         command = words[0].rsplit("/", 1)[-1] if words else ""
@@ -102,6 +120,12 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
         signals, attempts = command_signals(item.input)
         result['warden']['behavior_evidence'] = signals
         result['warden']['honeytoken_attempts'] = attempts
+        user_hmacs = [pseudonym(key, 'cred-user:' + match[1])
+                      for match in islice(CREDENTIAL_USER.finditer(item.input), 16)]
+        pass_hmacs = [pseudonym(key, 'cred-pass:' + match[1])
+                      for match in islice(CREDENTIAL_PASS.finditer(item.input), 16)]
+        if user_hmacs or pass_hmacs:
+            result['warden']['_observed_credentials'] = dict(via='command', user_hmacs=user_hmacs, pass_hmacs=pass_hmacs)
     if code == 'warden.honeytoken.read':
         if raw.get('token_id') not in TOKENS or raw.get('interaction') != 'read_confirmed':
             raise ValueError('Invalid honeytoken observation')
@@ -119,7 +143,14 @@ def normalize(raw: dict[str, Any], key: bytes, synthetic: bool = False) -> dict:
         if decision_id is not None and (type(decision_id) is not int or decision_id < 1):
             raise ValueError('Invalid decision ID')
         result['warden'].update(profile=raw['profile'], application_status=raw['application_status'],
-                                nonce=nonce, manifest_hash=digest, decision_id=decision_id)
+                                nonce_digest=nonce_digest(nonce), manifest_hash=digest, decision_id=decision_id)
+        if raw['application_status'] == 'applied_pending_verification':
+            result['warden']['_issued_credentials'] = [
+                dict(token_id=cred['token_id'], user_hmac=pseudonym(key, 'cred-user:' + cred['username']),
+                     pass_hmac=pseudonym(key, 'cred-pass:' + cred['password']),
+                     decoy_user_key=decoy_user_key(cred['username']))
+                for cred in session_credentials(raw['profile'], nonce)
+            ]
     return result
 
 
