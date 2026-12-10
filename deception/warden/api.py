@@ -108,7 +108,7 @@ def create_app(settings: Settings | None = None):
         return store.alerts(limit)
 
     class EngineMode(BaseModel):
-        mode:Literal['baseline','enhanced']
+        mode:Literal['baseline','static','enhanced']
         reset_recommendations:bool=False
 
     @app.post('/engine/mode',dependencies=auth)

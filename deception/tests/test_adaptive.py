@@ -112,6 +112,35 @@ def test_baseline_has_no_honeytoken_alerts(tmp_path):
     assert store.alerts()==[] and store.sessions()[0]['risk_score']==0
 
 
+def test_static_mode_keeps_base_decoys_scoring_and_replay_without_adaptive_upgrades(tmp_path, monkeypatch, cowrie_connection):
+    store = Store(tmp_path / 'db.sqlite3')
+    monkeypatch.setattr(adaptive_hook, 'CONTROL', store.control)
+    store.set_mode('static')
+    protocol, observations = cowrie_connection('fictional-user', '192.0.2.50', 'static-conn')
+    assert protocol.connectionMade() == 'connected'
+    [(action, snap_fields)] = observations
+    assert action == 'warden.profile.snapshot'
+    assert snap_fields['profile'] == 'standard'
+    assert snap_fields['application_status'] == 'applied_pending_verification'
+    assert len(protocol.fs.nodes) == len(profile_files('standard')) + 3  # /opt, /opt/warden, profile.json
+
+    snap_event = event(sid='static-conn', code=action, src_ip='192.0.2.50', **snap_fields)
+    store.ingest(snap_event)
+    store.ingest(event('cat /opt/warden/backup_credentials.txt', sid='static-conn'))
+    store.ingest(event(sid='static-conn', code='warden.honeytoken.read', token_id='backup_credentials', interaction='read_confirmed'))
+    session = store.sessions()[0]
+    assert session['risk_score'] == 45
+    assert session['desired_profile'] == 'standard'
+    assert store.decisions() == []
+    assert {a['interaction'] for a in store.alerts()} == {'attempted_access', 'read_confirmed'}
+
+    cred = session_credentials('standard', snap_fields['nonce'])[0]
+    store.ingest(event(sid='static-replay', code='cowrie.login.failed',
+                       username=cred['username'], password=cred['password']))
+    assert store.alerts()[0]['interaction'] == 'credential_reused'
+    assert store.decisions() == []
+
+
 @pytest.fixture
 def cowrie_connection(monkeypatch):
     class FileSystem:

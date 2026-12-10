@@ -137,7 +137,9 @@ contains a per-session marker, nonce and manifest hash for independent verificat
 - `applied`: a separate SSH client read every actual file and an authenticated verifier matched hashes.
 - `failed`: adapter read/application/self-check failed; never reported as successful.
 - `simulated`: legacy synthetic API input; excluded from the live control map and dashboard totals.
-- `baseline`: experiment mode; ordinary Cowrie filesystem without WARDEN lures or scoring.
+- `baseline`: experiment mode (`OFF` on dashboard slider); ordinary Cowrie filesystem without WARDEN lures or scoring.
+- `static`: intermediate mode (`STATIC` on dashboard slider); deploys the four base `/opt/warden` lures with scoring, read alerts, and replay alerts enabled, while disabling adaptive `enhanced`/`high-risk` profile escalation.
+- `enhanced`: default mode (`ADAPTIVE` on dashboard slider); full adaptive lures, scoring, replay detection, and future-session profile upgrades.
 
 Independent SSH verification is an operator test, not cryptographic remote attestation.
 Anyone holding the local API key is trusted to submit a verification receipt. An API-only

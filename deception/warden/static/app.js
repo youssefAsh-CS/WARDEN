@@ -1,5 +1,5 @@
 'use strict';
-let key='',selected=null,busy=false;
+let key='',selected=null,busy=false,currentMode='enhanced',modeBusy=false;
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const label=x=>String(x).replaceAll('_',' ');
@@ -11,10 +11,46 @@ const confirmedInteractions={read_confirmed:'READ CONFIRMED',credential_reused:'
 const stateName=x=>stateNames[x]||(x?label(x):'Not observed');
 const stateClass=x=>x==='applied'?'applied':x==='failed'?'failed':x==='applied_pending_verification'?'pending':'recommended';
 
-async function api(path){
-  const r=await fetch(path,{headers:{'X-Warden-Key':key},cache:'no-store'});
+async function api(path,payload){
+  const headers={'X-Warden-Key':key};
+  const init={headers,cache:'no-store'};
+  if(payload!==undefined){init.method='POST';headers['Content-Type']='application/json';init.body=JSON.stringify(payload);}
+  const r=await fetch(path,init);
   if(!r.ok)throw new Error(r.status===401?'Local API key required':`Engine returned ${r.status}`);
   return r.json();
+}
+const modeOrder=['baseline','static','enhanced'];
+const modeNotes={
+  baseline:'Plain Cowrie: no decoys or scoring (new SSH sessions)',
+  static:'Base 4 decoys + scoring on; adaptive upgrades off (new SSH sessions)',
+  enhanced:'Full adaptive decoys, scoring & profile upgrades on (new SSH sessions)'
+};
+function syncModeControls(mode){
+  currentMode=modeOrder.includes(mode)?mode:'enhanced';
+  const slider=$('mode-slider');
+  if(!slider)return;
+  slider.dataset.mode=currentMode;
+  slider.querySelectorAll('.mode-stop').forEach(btn=>{
+    const active=btn.dataset.mode===currentMode;
+    btn.classList.toggle('active',active);
+    btn.setAttribute('aria-checked',String(active));
+  });
+}
+async function updateEngineMode(mode,reset){
+  if(!key||modeBusy)return;
+  modeBusy=true;
+  const stops=document.querySelectorAll('.mode-stop'),resetBtn=$('mode-reset'),feedback=$('mode-feedback');
+  stops.forEach(b=>{b.disabled=true;});resetBtn.disabled=true;
+  try{
+    const res=await api('/engine/mode',{mode,reset_recommendations:reset});
+    syncModeControls(res.mode);
+    feedback.textContent=reset?`Profiles reset · ${modeNotes[res.mode]}`:modeNotes[res.mode];
+    await refresh();
+  }catch(error){
+    feedback.textContent=error.message;
+  }finally{
+    stops.forEach(b=>{b.disabled=false;});resetBtn.disabled=false;modeBusy=false;
+  }
 }
 function empty(message){return `<div class="empty">${esc(message)}</div>`;}
 function connectionReady(){
@@ -28,6 +64,7 @@ function render(data){
   $('engine-status').textContent=ok?'Cowrie + relay / healthy':`Laboratory / ${data.operational.status}${data.collector_error?' · collector '+data.collector_error:''}`;
   $('engine-status').classList.toggle('degraded',!ok);
   $('engine-mode').textContent=`MODE / ${data.mode.toUpperCase()}`;
+  syncModeControls(data.mode);
   const stats=[
     ['RECORDED EVENTS',number(data.total_events),'Live telemetry only'],
     ['OPEN SESSIONS',number(data.active_sessions),`${data.completed_sessions} completed / ${data.stale_sessions} stale`],
@@ -121,6 +158,15 @@ $('key-file').addEventListener('change',async event=>{
   if(file.size>256){$('login-error').textContent='Choose the small WARDEN API key file.';return;}
   $('api-key').value=(await file.text()).trim();$('login-form').requestSubmit();event.target.value='';
 });
+document.querySelectorAll('.mode-stop').forEach(btn=>btn.addEventListener('click',()=>{
+  if(btn.dataset.mode!==currentMode)updateEngineMode(btn.dataset.mode,false);
+}));
+$('mode-slider').addEventListener('keydown',event=>{
+  const idx=modeOrder.indexOf(currentMode);
+  if(event.key==='ArrowRight'&&idx<modeOrder.length-1){event.preventDefault();updateEngineMode(modeOrder[idx+1],false);}
+  else if(event.key==='ArrowLeft'&&idx>0){event.preventDefault();updateEngineMode(modeOrder[idx-1],false);}
+});
+$('mode-reset').addEventListener('click',()=>updateEngineMode(currentMode,true));
 document.querySelectorAll('.nav').forEach(link=>link.addEventListener('click',()=>{
   document.querySelectorAll('.nav').forEach(other=>other.classList.toggle('active',other===link));
 }));

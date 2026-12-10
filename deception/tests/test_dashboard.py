@@ -12,6 +12,7 @@ def test_dashboard_never_embeds_key_and_data_requires_auth(tmp_path):
     with TestClient(create_app(settings)) as client:
         page=client.get('/')
         assert page.status_code==200 and 'WARDEN' in page.text
+        assert 'id="mode-slider"' in page.text and 'data-mode="static"' in page.text and 'id="mode-reset"' in page.text
         assert settings.api_key not in page.text
         assert "frame-ancestors 'none'" in page.headers['content-security-policy']
         for path in ['/dashboard/data','/alerts','/honeytokens/catalog','/sessions/missing']:
@@ -19,6 +20,8 @@ def test_dashboard_never_embeds_key_and_data_requires_auth(tmp_path):
         headers={'X-Warden-Key':settings.api_key}
         data=client.get('/dashboard/data',headers=headers).json()
         assert data['total_events']==0 and data['ingest_latency_p95_ms'] is None
+        assert client.post('/engine/mode',headers=headers,json={'mode':'static'}).status_code==200
+        assert client.get('/health').json()['engine_mode']=='static'
         assert client.post('/engine/mode',headers=headers,json={'mode':'baseline'}).status_code==200
         assert client.get('/health').json()['engine_mode']=='baseline'
 

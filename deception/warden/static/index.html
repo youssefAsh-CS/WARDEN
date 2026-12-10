@@ -61,7 +61,7 @@
   </section>
 
   <div id="workspace" hidden>
-    <div class="statusbar"><span id="engine-status">Checking laboratory status</span><span id="engine-mode"></span><span class="refresh-label">AUTO-REFRESH <b>02s</b></span></div>
+    <div class="statusbar"><span id="engine-status">Checking laboratory status</span><span id="engine-mode"></span><div class="mode-controls"><div class="mode-slider" id="mode-slider" data-mode="enhanced" role="radiogroup" aria-label="Deception mode"><span class="mode-thumb" aria-hidden="true"></span><button type="button" class="mode-stop" role="radio" data-mode="baseline" aria-checked="false" title="Plain Cowrie: no decoys, no scoring">OFF</button><button type="button" class="mode-stop" role="radio" data-mode="static" aria-checked="false" title="Base 4 decoys + scoring &amp; alerts on; adaptive upgrades off">STATIC</button><button type="button" class="mode-stop active" role="radio" data-mode="enhanced" aria-checked="true" title="Full adaptive decoys, scoring, alerts &amp; profile upgrades on">ADAPTIVE</button></div><button id="mode-reset" class="mode-button secondary" type="button" title="Clear saved escalations so the next SSH session starts fresh">RESET PROFILES</button><span id="mode-feedback" role="status" aria-live="polite"></span></div><span class="refresh-label">AUTO-REFRESH <b>02s</b></span></div>
     <section class="metrics" id="metrics" aria-label="Live operational metrics"></section>
 
     <section class="columns overview-grid">

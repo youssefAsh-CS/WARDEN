@@ -174,7 +174,8 @@ class Store:
         reset_row = db.execute("SELECT value FROM engine_settings WHERE name='reset_at'").fetchone()
         reset_at = float(reset_row[0]) if reset_row else 0.0
         token_expires = event_ts + 86400
-        if (action == 'warden.profile.snapshot' and mode == 'enhanced'
+        telemetry_on = mode in {'static', 'enhanced'}
+        if (action == 'warden.profile.snapshot' and telemetry_on
                 and w['application_status'] not in {'failed', 'baseline'}
                 and token_expires > now and (synthetic or event_ts >= reset_at)):
             db.executemany('''INSERT INTO issued_honeytokens
@@ -185,7 +186,7 @@ class Store:
                              item['decoy_user_key'], synthetic, at, token_expires)
                             for item in transient.get('_issued_credentials', [])))
         replays = []
-        if mode == 'enhanced':
+        if telemetry_on:
             if observed := transient.get('_observed_credentials'):
                 replays = self.credential_replays(db, observed, synthetic, now)
                 if replays:
@@ -193,18 +194,23 @@ class Store:
             score, labels, techniques, explanation = apply_risk(db, sid, event, session, self.rules)
         else:
             score, labels, techniques, explanation = before_score, json.loads(session['behaviors']), json.loads(session['techniques']), 'Baseline mode: scoring and adaptation disabled'
-        high_read = (mode == 'enhanced' and (
+        high_read = (telemetry_on and (
             (action == 'warden.honeytoken.read' and TOKENS[event['warden']['honeytoken_id']]['severity'] == 'high')
             or db.execute(
                 "SELECT 1 FROM honeytoken_alerts WHERE session_id=? AND interaction='read_confirmed' AND severity='high'",
                 (sid,),
             ).fetchone() is not None
         ))
-        credential_reused = mode == 'enhanced' and (bool(replays) or db.execute(
+        credential_reused = telemetry_on and (bool(replays) or db.execute(
             "SELECT 1 FROM honeytoken_alerts WHERE session_id=? AND interaction='credential_reused' LIMIT 1", (sid,),
         ).fetchone() is not None)
         session.update(risk_score=score, labels=labels, high_severity_read=high_read, credential_reused=credential_reused)
-        profile, reason = choose(session, event)
+        if mode == 'enhanced':
+            profile, reason = choose(session, event)
+        elif mode == 'static':
+            profile, reason = 'standard', 'Static mode: base decoys and telemetry active; adaptive profile upgrades disabled'
+        else:
+            profile, reason = 'standard', 'Baseline mode: decoys, scoring and adaptation disabled'
         db.execute('''UPDATE sessions SET risk_score=?,risk_level=?,behaviors=?,techniques=?,actor_key=?,source_ip=?,
                       desired_profile=?,profile=? WHERE id=?''',
                    (score, level(score), json.dumps(labels), json.dumps(techniques), actor, source, profile, profile, sid))
@@ -214,7 +220,7 @@ class Store:
         fresh = (datetime.now(timezone.utc)-datetime.fromisoformat(at.replace('Z','+00:00'))).total_seconds() < 3600
         if profile != 'standard' and mode == 'enhanced' and fresh:
             self.record_decision(db, event['event']['id'], sid, at, now, synthetic, actor, src_key, profile, reason)
-        attempts = list(event['warden'].get('honeytoken_attempts', [])) if mode == 'enhanced' else []
+        attempts = list(event['warden'].get('honeytoken_attempts', [])) if telemetry_on else []
         if action == 'warden.honeytoken.read':
             attempts = [event['warden']['honeytoken_id']]
         for token in attempts:
@@ -318,7 +324,7 @@ class Store:
             return db.execute("SELECT value FROM engine_settings WHERE name='mode'").fetchone()[0]
 
     def set_mode(self, mode, reset=False):
-        if mode not in {'baseline','enhanced'}:
+        if mode not in {'baseline','static','enhanced'}:
             raise ValueError('Unknown engine mode')
         with self.connect() as db:
             db.execute("UPDATE engine_settings SET value=? WHERE name='mode'",(mode,))
