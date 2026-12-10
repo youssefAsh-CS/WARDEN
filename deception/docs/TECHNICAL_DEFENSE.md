@@ -45,7 +45,8 @@ MEDIUM 25–49 and HIGH 50–100. Scores do not decay within a session and are n
 | File discovery | 6 | 3 |
 | Credential seeking | 20 | 2 |
 | Registered honeytoken attempt | 15 | 2 |
-| Confirmed virtual honeytoken read | 30 | 2 |
+| Confirmed virtual honeytoken read | 20 (medium) / 25 (high) | 2 (subsumes prior attempt for same token) |
+| Observed issued honeytoken credential reuse | 40 | 2 |
 
 Rules are validated at startup; edit the JSON then restart the API to load changes.
 Existing history is retained, never silently recalculated. A production deployment should
@@ -53,36 +54,38 @@ store versioned rules per event and define decay/calibration policies.
 
 ```
 on_cowrie_event(raw):
-    validate; derive bounded allowlisted behavior evidence; redact
+    validate; derive bounded allowlisted behavior evidence + transient credential HMACs; redact
     begin SQLite transaction
     if event ID already exists: count duplicate; return
-    insert event; update its own session counters
+    insert redacted event (without transient fields or raw nonce); update its own session counters
     if enhanced mode:
-        classify authentication pattern + command/file observations
-        add only unseen, capped rule contributions; clamp score to 100
+        register unexpired issued credential HMACs on valid profile snapshots
+        match incoming login/command HMACs against unexpired issued credentials
+        classify authentication pattern + command/file/replay observations
+        add only unseen, capped rule contributions (upgrading attempt->read without double-counting); clamp score to 100
     record score delta, explanation and measured decision-step time
-    select high-risk if score >= 50
+    select high-risk if score >= 50 OR confirmed high-severity honeytoken read OR credential reuse observed
     otherwise enhanced if score >= 25 OR credential seeking observed
     otherwise standard
-    if fresh live evidence justifies a higher source/account recommendation:
+    if fresh live evidence justifies a higher actor/source recommendation:
         record recommended decision with trigger event, reason and timestamp
-    record attempted-access or confirmed-read alerts separately
-    record any Cowrie profile application snapshot as pending/failed
+    record attempted-access, confirmed-read, and credential-reused alerts separately
+    record any Cowrie profile application snapshot as pending/failed (preserving already-applied snapshots)
     commit event, session, history, alerts and decision together
-    publish atomic read-only control snapshot under the cross-process DB lock
+    publish atomic read-only control snapshot (actors, decoy_usernames, sources) under the cross-process DB lock
 
 on_next_shell_created(connection):
-    read one immutable control snapshot
-    select the unexpired recommendation for source IP + account
-    use Cowrie's copy-on-write filesystem before adding fixed fictional files
+    if this SSH connection already initialized session state, reuse its profile/nonce/files across channels
+    otherwise read one immutable control snapshot and pick highest unexpired match across actors, decoy_usernames, sources
+    use Cowrie's copy-on-write filesystem before adding nonce-watermarked fictional files
     set only this virtual server's hostname; freeze marker/nonce/profile
-    self-check actual virtual bytes; emit attributed application snapshot
-    instrument reads on this filesystem instance only
+    self-check actual virtual bytes; emit attributed application snapshot once per connection
+    instrument reads on this filesystem instance only (resolving relative paths via active cwd)
     never modify a running session or restart Cowrie
 
 on_independent_operator_SSH_verification(session, nonce, hashes):
     require API authentication
-    match the recorded application snapshot, nonce and all expected file hashes
+    match the recorded application snapshot's nonce digest and all expected watermarked (or legacy static) file hashes
     reject baseline, failed or mismatched snapshots
     mark that snapshot/decision applied with verification method and timestamp
 ```
@@ -96,7 +99,7 @@ on_independent_operator_SSH_verification(session, nonce, hashes):
 | System discovery, identity subtype | `id`, `whoami`, `users` | T1033 |
 | File discovery | `ls`, `find`, `tree`, `pwd`, `stat`, etc. | T1083 |
 | Credential seeking | File/search command targets credential-related names | T1552.001 |
-| Honeytoken interaction | Registered decoy reference or verified virtual-file read | No fabricated ATT&CK technique for the decoy itself |
+| Honeytoken interaction | Registered decoy reference, verified virtual-file read, or credential reuse | `T1078` when an issued synthetic credential is reused; no fabricated technique for file reads alone |
 | Unknown | No supported rule evidence | No mapping |
 
 These labels describe observed behavior, not malicious intent or proof of compromise.
@@ -107,17 +110,21 @@ Technique names/IDs are based on [MITRE ATT&CK](https://attack.mitre.org/).
 
 ## Actual honeytokens
 
-`backup_credentials.txt`, `database_config.ini`, `internal_network.txt` and `admin_notes.txt`
-exist as virtual files under `/opt/warden`. Contents are static fiction/documentation-only
-addresses and never reference real attack targets. Metadata and bytes are both installed;
-merely placing honeyfs content on disk would not create a new visible virtual path.
+Six registered virtual decoy files exist under `/opt/warden`: four base files
+(`backup_credentials.txt`, `database_config.ini`, `internal_network.txt`, `admin_notes.txt`)
+plus profile-escalated lures (`recovery_plan.txt` in `enhanced`/`high-risk` and
+`service_accounts.txt` in `high-risk`). Credential-bearing decoys are watermarked per session
+from the connection's random `nonce` using inert fictional formats and documentation-only
+RFC 5737 addresses. Only HMAC fingerprints of issued credentials and a one-way `nonce_digest`
+are persisted in SQLite/telemetry; raw passwords, usernames, and nonces never persist.
 
 An input reference creates **attempted_access** even if a file is absent or the command fails.
 The per-instance `file_contents` wrapper creates **read_confirmed** only after Cowrie returns
-the registered file's bytes to an emulated command. This does not prove network delivery,
-human comprehension, exfiltration or credential use. Alerts include session, time, token,
-interaction, severity, updated risk and a fixed explanation. Self-check reads occur before
-instrumentation, so deploying a profile does not manufacture honeytoken alerts.
+the registered file's bytes to an emulated command. Matching an incoming login or command
+against a previously issued watermarked credential creates **credential_reused** linked to the
+originating session. Alerts include session, time, token, interaction, severity, updated risk
+and a fixed explanation. Self-check reads occur before instrumentation, so deploying a profile
+does not manufacture honeytoken alerts.
 
 ## Safe adaptation and truthful states
 
