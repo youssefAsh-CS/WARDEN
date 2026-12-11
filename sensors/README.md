@@ -1,66 +1,58 @@
-# WARDEN – Network Security Sensors
+# WARDEN - Network Security Sensors
 
-## Overview
+## Docker Compose Setup
 
-This directory contains the network security monitoring sensor setup developed and tested for the WARDEN project.
+The sensors support offline PCAP analysis using Docker Compose.
 
-The current implementation focuses on offline PCAP analysis using Suricata and Zeek.
+### Requirements
+- Docker Desktop
+- Docker Compose v2
+- The same local PCAP file placed at `sensors/suricata/pcap/test.pcap` and `sensors/zeek/pcap/test.pcap`.
 
-## 1. Suricata
+### Suricata
+- Tested version: 8.0.8
+- Uses Emerging Threats Open (ET Open) rules.
+- The `suricata-rules` service downloads and updates rules before analysis.
 
-- Version tested: 8.0.8
-- Docker image: `jasonish/suricata:latest`
-- Ruleset: Emerging Threats Open (ET Open)
-- Configuration files are stored in `suricata/config/`.
-
-Suricata was successfully tested against a sample PCAP file.
-
-The generated EVE JSON output included DNS events and protocol metadata.
-
-## 2. Zeek
-
-- Version tested: 9.0.2
-- Docker image: `zeek/zeek:9.0.2`
-
-Zeek was successfully tested against the same sample PCAP file.
-
-Generated logs included:
-
-- `conn.log` – Network connection records.
-- `dns.log` – DNS activity.
-- `packet_filter.log` – Packet filter initialization information.
-
-## 3. Current Status
-
-- [x] Suricata Docker image setup
-- [x] Suricata configuration validation
-- [x] ET Open rules downloaded
-- [x] Suricata offline PCAP analysis
-- [x] Zeek Docker image setup
-- [x] Zeek offline PCAP analysis
-- [ ] Wazuh Agent integration
-- [ ] Live network traffic monitoring
-- [ ] Centralized sensor log forwarding
-
-## 4. Directory Structure
-
-```text
-sensors/
-├── README.md
-├── suricata/
-│   └── config/
-│       ├── suricata.yaml
-│       ├── classification.config
-│       ├── reference.config
-│       ├── threshold.config
-│       └── update.yaml
-└── zeek/
+Run from the project root:
+```bash
+docker compose -f sensors/compose.yaml run --rm suricata
 ```
 
-## 5. Important Notes
+Update rules separately:
+```bash
+docker compose -f sensors/compose.yaml run --rm suricata-rules
+```
 
-PCAP samples, generated logs, and downloaded rule databases are not included in this repository.
+Output: `sensors/suricata/logs/`, including `eve.json`, `fast.log`, `stats.log`, and `suricata.log`.
 
-The current setup demonstrates offline traffic analysis. Live packet capture and Wazuh integration are planned for later stages.
+### Zeek
+- Tested version: 9.0.2
 
-Configuration paths may need adjustment depending on the deployment environment.
+Run from the project root:
+```bash
+docker compose -f sensors/compose.yaml run --rm zeek
+```
+
+JSON logs are written to `sensors/zeek/logs-json/`, including `conn.log`, `dns.log`, and `packet_filter.log`.
+
+### Compose Services
+- `suricata-rules`: downloads ET Open rules.
+- `suricata`: analyzes the PCAP using Suricata.
+- `zeek`: analyzes the PCAP using Zeek.
+
+Container images are pinned to specific digests.
+
+## Verified Status
+- [x] Suricata offline PCAP analysis and EVE JSON generation.
+- [x] ET Open rules download.
+- [x] Zeek offline PCAP analysis and JSON log generation.
+- [ ] Live network monitoring.
+- [ ] Wazuh Agent integration.
+- [ ] Centralized sensor log forwarding.
+- [ ] End-to-end sensor-to-Wazuh validation.
+
+## Important Notes
+- PCAP samples, generated logs, and downloaded rules are excluded from Git.
+- This setup currently supports offline PCAP analysis only.
+- Successful local analysis does not confirm end-to-end Wazuh integration.
