@@ -1,0 +1,44 @@
+services:
+  suricata-rules:
+    image: jasonish/suricata@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+    entrypoint: ["/usr/bin/suricata-update"]
+    command:
+      - -c
+      - /etc/suricata/update.yaml
+      - -o
+      - /var/lib/suricata/rules
+      - --no-reload
+    volumes:
+      - ./suricata/config:/etc/suricata:ro
+      - ./suricata/rules:/var/lib/suricata/rules
+
+  suricata:
+    image: jasonish/suricata@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+    entrypoint: ["/usr/bin/suricata"]
+    depends_on:
+      suricata-rules:
+        condition: service_completed_successfully
+    command:
+      - -c
+      - /etc/suricata/suricata.yaml
+      - -l
+      - /var/log/suricata
+      - -r
+      - /pcap/test.pcap
+    volumes:
+      - ./suricata/config:/etc/suricata:ro
+      - ./suricata/rules:/var/lib/suricata/rules:ro
+      - ./suricata/logs:/var/log/suricata
+      - ./suricata/pcap:/pcap:ro
+
+  zeek:
+    image: zeek/zeek@sha256:3e411089767bdcb3c5e6c07c1326d8bbad95a7a5515c7fc345ca48373ca66366
+    working_dir: /logs
+    volumes:
+      - ./zeek/pcap:/pcap:ro
+      - ./zeek/logs-json:/logs
+    command:
+      - zeek
+      - -r
+      - /pcap/test.pcap
+      - LogAscii::use_json=T
