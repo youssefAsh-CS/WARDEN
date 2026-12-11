@@ -1,5 +1,5 @@
 'use strict';
-let key='',selected=null,busy=false;
+let key='',selected=null,busy=false,currentMode='enhanced',controlBusy=false;
 const $=id=>document.getElementById(id);
 const esc=x=>String(x??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const label=x=>String(x).replaceAll('_',' ');
@@ -7,13 +7,67 @@ const short=x=>x?x.slice(0,10):'—';
 const clock=x=>new Date(x).toLocaleTimeString([],{hour12:false});
 const number=x=>typeof x==='number'?x.toLocaleString():'—';
 const stateNames={applied:'Verified applied',applied_pending_verification:'Verification pending',recommended:'Recommended',failed:'Failed',simulated:'Simulated',baseline:'Baseline'};
+const confirmedInteractions={read_confirmed:'READ CONFIRMED',credential_reused:'CREDENTIAL REUSED'};
+const modeOrder=['baseline','static','enhanced'];
+const modeNotes={
+  baseline:'Plain Cowrie: no decoys or scoring (new SSH sessions)',
+  static:'Base 4 decoys + scoring on; adaptive upgrades & live drops off',
+  enhanced:'Full adaptive decoys, scoring, live drops & profile upgrades on'
+};
 const stateName=x=>stateNames[x]||(x?label(x):'Not observed');
 const stateClass=x=>x==='applied'?'applied':x==='failed'?'failed':x==='applied_pending_verification'?'pending':'recommended';
 
-async function api(path){
-  const r=await fetch(path,{headers:{'X-Warden-Key':key},cache:'no-store'});
+async function api(path,payload){
+  const headers={'X-Warden-Key':key};
+  const init={headers,cache:'no-store'};
+  if(payload!==undefined){init.method='POST';headers['Content-Type']='application/json';init.body=JSON.stringify(payload);}
+  const r=await fetch(path,init);
   if(!r.ok)throw new Error(r.status===401?'Local API key required':`Engine returned ${r.status}`);
   return r.json();
+}
+function syncModeControls(state){
+  currentMode=modeOrder.includes(state.mode)?state.mode:'enhanced';
+  $('engine-mode').textContent=`MODE / ${currentMode.toUpperCase()}`;
+  const slider=$('mode-slider');
+  if(slider){
+    slider.dataset.mode=currentMode;
+    slider.querySelectorAll('.mode-stop').forEach(btn=>{
+      const active=btn.dataset.mode===currentMode;
+      btn.classList.toggle('active',active);
+      btn.setAttribute('aria-checked',String(active));
+    });
+  }
+  const liveBtn=$('live-adaptation-toggle');
+  if(liveBtn){
+    const disabled=currentMode!=='enhanced';
+    const enabled=!disabled&&Boolean(state.live_adaptation);
+    liveBtn.disabled=disabled;
+    liveBtn.setAttribute('aria-checked',String(enabled));
+    $('live-adaptation-state').textContent=enabled?'On':'Off';
+    $('live-adaptation-status').textContent=disabled
+      ?`Live drops are disabled in ${currentMode} mode.`
+      :'Drops place decoys in unvisited directories during active sessions.';
+  }
+}
+async function updateEngine(payload,message){
+  if(!key||controlBusy)return;
+  controlBusy=true;
+  const stops=document.querySelectorAll('.mode-stop'),resetBtn=$('mode-reset'),liveBtn=$('live-adaptation-toggle');
+  const feedback=$('mode-feedback'),liveError=$('live-adaptation-error');
+  stops.forEach(b=>{b.disabled=true;});resetBtn.disabled=true;liveBtn.disabled=true;liveError.hidden=true;
+  try{
+    const res=await api('/engine/mode',payload);
+    syncModeControls(res);
+    if(message!==undefined)feedback.textContent=typeof message==='function'?message(res):message;
+    await refresh();
+  }catch(error){
+    if(payload.live_adaptation!==undefined&&payload.mode===undefined){liveError.textContent=error.message;liveError.hidden=false;}
+    else{feedback.textContent=error.message;}
+  }finally{
+    stops.forEach(b=>{b.disabled=false;});resetBtn.disabled=false;
+    liveBtn.disabled=currentMode!=='enhanced';
+    controlBusy=false;
+  }
 }
 function empty(message){return `<div class="empty">${esc(message)}</div>`;}
 function connectionReady(){
@@ -26,7 +80,7 @@ function render(data){
   const ok=data.operational.status==='healthy'&&!data.collector_error;
   $('engine-status').textContent=ok?'Cowrie + relay / healthy':`Laboratory / ${data.operational.status}${data.collector_error?' · collector '+data.collector_error:''}`;
   $('engine-status').classList.toggle('degraded',!ok);
-  $('engine-mode').textContent=`MODE / ${data.mode.toUpperCase()}`;
+  if(!controlBusy)syncModeControls(data);
   const stats=[
     ['RECORDED EVENTS',number(data.total_events),'Live telemetry only'],
     ['OPEN SESSIONS',number(data.active_sessions),`${data.completed_sessions} completed / ${data.stale_sessions} stale`],
@@ -58,15 +112,20 @@ function render(data){
   $('alert-count').textContent=`${data.alerts.length} RECENT`;
   $('alerts').innerHTML=data.alerts.map(a=>`<div class="feed-item">
     <div class="feed-top"><b>${esc(label(a.token_id))}</b><span class="severity ${a.severity==='high'?'HIGH':'MEDIUM'}">${esc(a.severity)}</span></div>
-    <div class="feed-meta"><span class="interaction ${a.interaction==='read_confirmed'?'confirmed':'attempt'}">${a.interaction==='read_confirmed'?'READ CONFIRMED':'ACCESS ATTEMPT'}</span><span>RISK ${a.risk_score}</span><span class="divider">/</span><span>${clock(a.timestamp)}</span></div>
+    <div class="feed-meta"><span class="interaction ${confirmedInteractions[a.interaction]?'confirmed':'attempt'}">${confirmedInteractions[a.interaction]||'ACCESS ATTEMPT'}</span><span>RISK ${a.risk_score}</span><span class="divider">/</span><span>${clock(a.timestamp)}</span></div>
     <small>${esc(a.explanation)}</small></div>`).join('')||empty('No registered decoy interactions observed.');
   $('profiles').innerHTML=Object.entries(data.profiles).map(([name,p],i)=>`<div class="profile-card"><div class="profile-label"><b>${esc(name)}</b><small>PROFILE / ${String(i+1).padStart(2,'0')}</small></div><p>${esc(p.description)}</p></div>`).join('');
   $('decisions').innerHTML=data.decisions.slice(0,15).map(d=>`<div class="feed-item">
     <div class="decision-path">${esc(d.previous)}<span>→</span>${esc(d.profile)}</div>
     <div class="decision-copy">${esc(d.reason)}<small>SESSION ${esc(short(d.session_id))} / ${d.timestamp?clock(d.timestamp):'historical'}${d.verified_at?' / SSH file hashes verified':''}</small></div>
-    <span class="decision-status ${stateClass(d.application_status)}" title="${esc(d.application_status)}">${esc(stateName(d.application_status))}</span></div>`).join('')||empty('No adaptive changes requested. Active sessions retain their environment.');
+    <span class="decision-status ${stateClass(d.application_status)}" title="${esc(d.application_status)}">${esc(stateName(d.application_status))}</span></div>`).join('')||empty('No next-connection persona changes requested.');
   $('event-count').textContent=`${data.timeline.length} RECENT`;
-  $('timeline').innerHTML=data.timeline.map(({document:d})=>`<tr><td class="mono">${clock(d['@timestamp'])}</td><td class="event-type ${d.event.action.startsWith('warden.')?'custom':''}">${esc(d.event.action)}</td><td class="mono">${esc(short(d.warden.session_id))}</td><td class="${esc(d.warden.risk_level||'LOW')}">${esc(d.warden.risk_score??'legacy')}</td><td>${esc(d.warden.behaviors?.map(label).join(', ')||'Historical event / no risk backfill')}</td></tr>`).join('')||'<tr><td colspan="5" class="empty-row">No live telemetry recorded.</td></tr>';
+  $('timeline').innerHTML=data.timeline.map(({document:d})=>{
+    const evidence=d.event.action==='warden.session.adapted'
+      ?`Dropped ${d.warden.decoy_path} (${d.warden.profile})`
+      :d.warden.behaviors?.map(label).join(', ')||'Historical event / no risk backfill';
+    return `<tr><td class="mono">${clock(d['@timestamp'])}</td><td class="event-type ${d.event.action.startsWith('warden.')?'custom':''}">${esc(d.event.action)}</td><td class="mono">${esc(short(d.warden.session_id))}</td><td class="${esc(d.warden.risk_level||'LOW')}">${esc(d.warden.risk_score??'legacy')}</td><td>${esc(evidence)}</td></tr>`;
+  }).join('')||'<tr><td colspan="5" class="empty-row">No live telemetry recorded.</td></tr>';
 }
 
 function chart(history){
@@ -97,7 +156,13 @@ async function refreshDetail(){
     $('session-detail').innerHTML=details.map(([name,value])=>`<div class="detail-field"><small>${name}</small><span>${esc(value)}</span></div>`).join('');
     chart(data.risk_history);
     $('history').innerHTML=data.risk_history.slice(-8).reverse().map(p=>`<div><b class="${p.score>=50?'HIGH':p.score>=25?'MEDIUM':'LOW'}">${p.score} / +${p.delta}</b><span>${esc(p.explanation)}</span></div>`).join('');
-  }catch(error){$('session-detail').textContent=error.message;}
+    $('live-adaptations').hidden=!data.live_adaptations.length;
+    $('live-adaptation-events').innerHTML=data.live_adaptations.map(drop=>`<li><time datetime="${esc(drop.timestamp)}">${esc(clock(drop.timestamp))}</time> <code>${esc(drop.path)}</code> <span>${esc(drop.profile)}</span></li>`).join('');
+  }catch(error){
+    if(requested!==selected)return;
+    $('session-detail').textContent=error.message;
+    $('live-adaptations').hidden=true;
+  }
 }
 
 async function refresh(){
@@ -119,6 +184,19 @@ $('key-file').addEventListener('change',async event=>{
   const file=event.target.files[0];if(!file)return;
   if(file.size>256){$('login-error').textContent='Choose the small WARDEN API key file.';return;}
   $('api-key').value=(await file.text()).trim();$('login-form').requestSubmit();event.target.value='';
+});
+document.querySelectorAll('.mode-stop').forEach(btn=>btn.addEventListener('click',()=>{
+  if(btn.dataset.mode!==currentMode)updateEngine({mode:btn.dataset.mode,reset_recommendations:false},res=>modeNotes[res.mode]);
+}));
+$('mode-slider').addEventListener('keydown',event=>{
+  const idx=modeOrder.indexOf(currentMode);
+  if(event.key==='ArrowRight'&&idx<modeOrder.length-1){event.preventDefault();updateEngine({mode:modeOrder[idx+1],reset_recommendations:false},res=>modeNotes[res.mode]);}
+  else if(event.key==='ArrowLeft'&&idx>0){event.preventDefault();updateEngine({mode:modeOrder[idx-1],reset_recommendations:false},res=>modeNotes[res.mode]);}
+});
+$('mode-reset').addEventListener('click',()=>updateEngine({mode:currentMode,reset_recommendations:true},res=>`Profiles reset · ${modeNotes[res.mode]}`));
+$('live-adaptation-toggle').addEventListener('click',()=>{
+  const enabled=$('live-adaptation-toggle').getAttribute('aria-checked')==='true';
+  updateEngine({live_adaptation:!enabled});
 });
 document.querySelectorAll('.nav').forEach(link=>link.addEventListener('click',()=>{
   document.querySelectorAll('.nav').forEach(other=>other.classList.toggle('active',other===link));

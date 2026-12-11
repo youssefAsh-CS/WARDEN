@@ -6,6 +6,7 @@
     "file_discovery": {"points": 6, "cap": 3},
     "credential_seeking": {"points": 20, "cap": 2},
     "honeytoken_attempt": {"points": 15, "cap": 2},
-    "honeytoken_read": {"points": 30, "cap": 2}
+    "honeytoken_reuse": {"points": 40, "cap": 2},
+    "honeytoken_read": {"points": 25, "cap": 2, "severity_points": {"medium": 20, "high": 25}}
   }
 }

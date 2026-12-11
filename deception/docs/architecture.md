@@ -31,6 +31,9 @@ image bridges localhost access to the fixed internal Cowrie SSH target. Both con
 are hardened; the relay cannot choose destinations from client input. Its PROXY header
 preserves the source peer Docker observes. Only the relay publishes the localhost SSH port.
 Host boundary: API on loopback; local API key; restricted data ACLs.
+The SSH relay enforces a 10-minute idle timeout (reset on activity) and a 60-minute max session cap.
 Events and their checkpoint/session/decision writes commit atomically. Restart/rotation replays deduplicate.
-Actuation changes only new session-private virtual files/hostnames. Active sessions never reload
-the control snapshot. A profile remains pending until independent SSH hashes verify its contents.
+Persona changes (`/opt/warden` and hostname) apply only to new session-private snapshots and remain pending
+until independent SSH hashes verify their contents. When `live_adaptation` is enabled in `enhanced` mode,
+Cowrie also refreshes `control.json` off the event loop to drop extra watermarked decoys into unvisited
+directories during an active session without mutating visited folders or `/opt/warden`.
