@@ -62,7 +62,7 @@ class Collector:
                 if not oversized:
                     try:
                         event = parse_line(line, self.key)
-                    except (ValueError, ValidationError, UnicodeError, RecursionError):
+                    except (ValueError, TypeError, ValidationError, UnicodeError, RecursionError):
                         pass  # Never persist malformed content or exception values.
                 anchor = self.anchor(f, end)
                 f.seek(end)

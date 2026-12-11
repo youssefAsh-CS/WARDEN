@@ -44,7 +44,8 @@ def test_catalog_includes_adaptive_lures_with_compatible_fields(tmp_path):
     assert response.status_code == 200
     catalog = response.json()
     assert set(catalog) == {'backup_credentials', 'database_config', 'internal_network',
-                            'admin_notes', 'recovery_plan', 'service_accounts'}
+                            'admin_notes', 'recovery_plan', 'service_accounts',
+                            'nightly_db_env', 'service_tokens'}
     assert catalog['recovery_plan'] == {
         'path': '/opt/warden/recovery_plan.txt', 'severity': 'medium', 'synthetic': True,
     }

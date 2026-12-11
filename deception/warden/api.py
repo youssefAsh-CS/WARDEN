@@ -20,7 +20,7 @@ from .settings import Settings
 from .storage import Store
 from .operational import Operational
 from .settings import ROOT, api_port
-from .behavior import TOKENS
+from .behavior import LIVE_DECOYS, REGISTERED_TOKENS, live_decoy_paths
 
 
 def create_app(settings: Settings | None = None):
@@ -74,10 +74,11 @@ def create_app(settings: Settings | None = None):
 
     @app.get("/health")
     def health():
+        state = store.engine_state()
         return {"status": "degraded" if collector.last_error else "ok",
                 "collector_error": collector.last_error, "cowrie_log_present": settings.logs.joinpath("cowrie.json").is_file(),
-                "controller_mode": "adaptive", "engine_mode":store.mode(),
-                "operational":operational.value,"metrics": store.metrics()}
+                "controller_mode": "adaptive", "engine_mode": state['mode'], "live_adaptation": state['live_adaptation'],
+                "operational": operational.value, "metrics": store.metrics()}
 
     app.mount('/static',StaticFiles(directory=ROOT/'warden/static'),name='static')
 
@@ -87,8 +88,8 @@ def create_app(settings: Settings | None = None):
 
     @app.get('/dashboard/data',dependencies=auth)
     def dashboard_data():
-        return {**store.summary(),'operational':operational.value,'mode':store.mode(),
-                'collector_error':collector.last_error,'profiles':PROFILES}
+        return {**store.summary(), **store.engine_state(), 'operational': operational.value,
+                'collector_error': collector.last_error, 'profiles': PROFILES}
 
     @app.get('/sessions/{sid}',dependencies=auth)
     def session_detail(sid:str):
@@ -97,24 +98,37 @@ def create_app(settings: Settings | None = None):
             raise HTTPException(404,'Unknown session')
         return {'session':session,'risk_history':store.history(sid),
                 'profile_snapshot':store.snapshot(sid),
+                'live_adaptations':store.adaptations(sid),
                 'alerts':[x for x in store.alerts(1000) if x['session_id']==sid]}
 
     @app.get('/honeytokens/catalog',dependencies=auth)
     def token_catalog():
-        return {k:{'path':v['path'],'severity':v['severity'],'synthetic':True} for k,v in TOKENS.items()}
+        catalog = {}
+        for k, v in REGISTERED_TOKENS.items():
+            item = {'path': v['path'], 'severity': v['severity'], 'synthetic': True}
+            if k in LIVE_DECOYS:
+                item['paths'] = live_decoy_paths(v)
+                if v.get('fallback_path'):
+                    item['fallback_path'] = v['fallback_path']
+            catalog[k] = item
+        return catalog
 
     @app.get('/alerts',dependencies=auth)
     def honeytoken_alerts(limit:int=Query(100,ge=1,le=1000)):
         return store.alerts(limit)
 
     class EngineMode(BaseModel):
-        mode:Literal['baseline','static','enhanced']
+        model_config = ConfigDict(extra="forbid")
+        mode:Literal['baseline','static','enhanced'] | None=None
         reset_recommendations:bool=False
+        live_adaptation:bool | None=None
 
     @app.post('/engine/mode',dependencies=auth)
     def engine_mode(body:EngineMode):
-        store.set_mode(body.mode,body.reset_recommendations)
-        return {'mode':store.mode(),'active_sessions_changed':False}
+        if body.mode is None and body.live_adaptation is None and not body.reset_recommendations:
+            raise HTTPException(422,'At least one engine setting is required')
+        store.set_mode(body.mode,body.reset_recommendations,body.live_adaptation)
+        return {**store.engine_state(),'active_sessions_changed':False}
 
     class ProfileProof(BaseModel):
         session_id:str=Field(pattern=r'^[0-9a-f]{64}$')
@@ -143,7 +157,8 @@ def create_app(settings: Settings | None = None):
     @app.get("/profiles", dependencies=auth)
     def profiles():
         return {"mode": "adaptive", "profiles": PROFILES,
-                "application":'Future-session snapshots; pending until independent SSH file-hash verification'}
+                "live_adaptation": store.live_adaptation(),
+                "application": 'Future-session persona snapshots require independent SSH file-hash verification.'}
 
     @app.get("/export", dependencies=auth)
     def export(after: int = Query(0, ge=0), limit: int = Query(1000, ge=1, le=10000), synthetic: bool | None = None):

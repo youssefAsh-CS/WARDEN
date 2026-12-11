@@ -109,7 +109,32 @@ def test_synthetic_input_cannot_change_live_control(tmp_path):
 def test_baseline_has_no_honeytoken_alerts(tmp_path):
     store=Store(tmp_path/'db.sqlite3');store.set_mode('baseline')
     store.ingest(event('head /opt/warden/database_config.ini'))
+    store.ingest(event(code='warden.honeytoken.read', token_id='database_config', interaction='read_confirmed'))
     assert store.alerts()==[] and store.sessions()[0]['risk_score']==0
+
+
+def test_unhashable_snapshot_fields_raise_value_error_and_do_not_stall_collector(tmp_path):
+    from warden.collector import Collector
+    for bad in (dict(profile=[]), dict(application_status={}), dict(token_id=[])):
+        item = dict(eventid='warden.profile.snapshot', timestamp=datetime.now(timezone.utc).isoformat(),
+                    session='bad', src_ip='192.0.2.50', profile='standard',
+                    application_status='applied_pending_verification', nonce='a' * 32, manifest_hash='0' * 64)
+        item.update(bad)
+        if 'token_id' in bad:
+            item['eventid'] = 'warden.honeytoken.read'
+        with pytest.raises(ValueError):
+            normalize(item, KEY)
+    logs = tmp_path / 'logs'
+    logs.mkdir()
+    bad_row = dict(eventid='warden.profile.snapshot', timestamp=datetime.now(timezone.utc).isoformat(),
+                   session='bad', src_ip='192.0.2.50', profile=[], application_status='applied_pending_verification',
+                   nonce='a' * 32, manifest_hash='0' * 64)
+    good_row = dict(eventid='cowrie.command.input', timestamp=datetime.now(timezone.utc).isoformat(),
+                    session='good', src_ip='192.0.2.50', input='uname -a')
+    (logs / 'cowrie.json').write_text(json.dumps(bad_row) + '\n' + json.dumps(good_row) + '\n', encoding='utf-8')
+    store = Store(tmp_path / 'db.sqlite3')
+    assert Collector(store, logs, KEY).poll() == 2
+    assert store.metrics()['rejected'] == 1 and store.metrics()['accepted'] == 1
 
 
 def test_static_mode_keeps_base_decoys_scoring_and_replay_without_adaptive_upgrades(tmp_path, monkeypatch, cowrie_connection):
@@ -459,7 +484,9 @@ def test_registry_expiry_mode_reset_and_synthetic_isolation(tmp_path):
     assert decoy_user_key(live['username']) not in json.loads(store.control.read_text())['decoy_usernames']
 
     store.set_mode('baseline', reset=True)
-    assert json.loads(store.control.read_text()) == dict(version=1, mode='baseline', actors={}, sources={}, decoy_usernames={})
+    assert json.loads(store.control.read_text()) == dict(
+        version=1, mode='baseline', live_adaptation=False, actors={}, sources={}, decoy_usernames={}, sessions={},
+    )
     with store.connect() as db:
         assert {tuple(row) for row in db.execute('SELECT DISTINCT origin_session_id,synthetic FROM issued_honeytokens')} == {
             (synthetic_sid, 1),

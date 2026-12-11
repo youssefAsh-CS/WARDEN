@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from .behavior import TOKENS
+from .behavior import REGISTERED_TOKENS
 
 DEFAULT_RULES = Path(__file__).resolve().parent.parent / 'config/risk_rules.json'
 
@@ -22,7 +22,7 @@ def load_rules(path=DEFAULT_RULES):
             raise ValueError('Scoring rule out of bounds')
     points = rules['honeytoken_read']['severity_points']
     attempt_points = rules['honeytoken_attempt']['points']
-    if (not isinstance(points, dict) or set(points) != {v['severity'] for v in TOKENS.values()}
+    if (not isinstance(points, dict) or set(points) != {v['severity'] for v in REGISTERED_TOKENS.values()}
             or any(type(value) is not int or not 0 <= value <= 100 for value in points.values())):
         raise ValueError('Invalid honeytoken read severity_points')
     if any(value < attempt_points for value in points.values()):
@@ -90,7 +90,7 @@ def apply(db, sid, event, session, config):
             explanations.append(reason + ': repeated evidence or rule cap; +0')
             continue
         if name == 'honeytoken_read':
-            points = rule['severity_points'][TOKENS[key]['severity']]
+            points = rule['severity_points'][REGISTERED_TOKENS[key]['severity']]
             if db.execute(
                     "SELECT 1 FROM risk_evidence WHERE session_id=? AND rule='honeytoken_attempt' AND evidence=?",
                     (sid, key)).fetchone():

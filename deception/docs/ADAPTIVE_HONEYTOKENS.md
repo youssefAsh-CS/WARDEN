@@ -52,17 +52,20 @@ WARDEN's deception loop was upgraded from static, score-only decoy files into a 
   3. `sources` (`sha256('src\0' + src_ip)`, 15-minute fallback TTL so pivoting to another username from the same IP keeps the escalated trap)
 - `adaptive_hook.py` selects the highest-ranked unexpired match across all three scopes (breaking ties `actors > decoy_usernames > sources`), and overlapping connections preserve pending decision verification state.
 
-## 6. Operator Mode Slider & Realistic SSH Relay Timeouts
+## 6. Live Unvisited-Path Drops, Mode Slider & SSH Relay Timeouts
 
-- **3-stop deception mode slider (`warden/api.py`, `warden/storage.py`, `warden/static/`):**
-  - The dashboard status bar now includes a 3-position slider (`OFF` / `STATIC` / `ADAPTIVE`, defaulting to `ADAPTIVE`) plus a `RESET PROFILES` button backed by `POST /engine/mode`:
-    - `baseline` (`OFF`): plain Cowrie with no `/opt/warden` decoys, scoring, or alerts.
-    - `static` (`STATIC`): deploys the 4 base `/opt/warden` decoys with risk scoring, read alerts, and credential-replay alerts active, while disabling adaptive profile upgrades (`enhanced` / `high-risk`).
-    - `enhanced` (`ADAPTIVE`, default): full adaptive decoys, scoring, alerts, and profile upgrades.
+- **Mid-session live unvisited-path decoy drops (`config/adaptive_hook.py`, `docs/LIVE_DECOYS.md`):**
+  - Integrated from `feature/live-unvisited-decoys`: active sessions in `enhanced` mode with `live_adaptation` enabled quietly plant `nightly_db_env` (`enhanced`) and `service_tokens` (`high-risk`) into the first unvisited candidate directory (or `/tmp/` fallback if all candidates were inspected), without mutating visited directories or `/opt/warden`.
+  - Dropped live decoys are also watermarked per session (`fictional_archive_<6hex>` / `FICTIONAL-ARC-<12HEX>` and `FICTIONAL-TOK-<12HEX>`) and registered in `issued_honeytokens`, so reusing their credentials triggers `CREDENTIAL REUSED` (`T1078`).
+- **3-stop deception mode slider + live-drop toggle (`warden/api.py`, `warden/storage.py`, `warden/static/`):**
+  - The dashboard status bar includes a 3-position slider (`OFF` / `STATIC` / `ADAPTIVE`, defaulting to `ADAPTIVE`) plus `RESET PROFILES`, while panel 05 provides the dedicated `Live decoy drops` (`On` / `Off`) switch (automatically disabled in `baseline` and `static` modes).
+    - `baseline` (`OFF`): plain Cowrie with no decoys, scoring, or alerts.
+    - `static` (`STATIC`): deploys the 4 base `/opt/warden` decoys with risk scoring, read alerts, and replay alerts active, while disabling both adaptive profile upgrades and live mid-session drops.
+    - `enhanced` (`ADAPTIVE`, default): full adaptive decoys, scoring, alerts, profile upgrades, and toggleable live drops.
 - **Realistic SSH idle timeout (`config/ssh_relay.py`):**
   - Replaced the fixed 90-second total connection cutoff with a **10-minute idle timeout (`600s`)** that resets whenever data flows in either direction (matching `cowrie.cfg`), bounded by a **60-minute maximum session cap (`3600s`)** to prevent slot exhaustion.
 
 ## Verification
 
-- **Automated test suite:** `114 passed` (`pytest -q` in `deception/`), covering profile manifests, multi-channel Cowrie doubles, subsumption & fast-track progression, parser edge cases, watermarked verification, zero-plaintext API/SQLite assertions, replay detection, cross-username fallback, `static` mode behavior, dashboard mode slider controls, and SSH relay idle/cap timeouts.
+- **Automated test suite:** `151 passed` (`pytest -q` in `deception/`), covering all 8 registered honeytokens (6 `/opt/warden` + 2 live unvisited-path decoys), multi-channel Cowrie doubles, symlink reads, subsumption & fast-track progression, parser edge cases, watermarked verification, zero-plaintext API/SQLite assertions, replay detection for both `/opt/warden` and live decoys, cross-username fallback, `static` mode, live-drop controls, and SSH relay idle/cap timeouts.
 - **Audits:** Completed fresh pre-reviews after Upgrades 1 and 2 plus post-approval security/Cowrie-safety and reliability audits; all verified findings were fixed and regression-tested prior to commit.
