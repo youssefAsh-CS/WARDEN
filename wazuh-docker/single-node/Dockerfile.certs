@@ -1,0 +1,2 @@
+FROM wazuh/wazuh-certs-generator:0.0.5
+RUN dnf install -y findutils && dnf clean all
