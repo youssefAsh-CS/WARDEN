@@ -1,0 +1,6 @@
+openai
+pydantic
+python-dotenv
+fastapi
+uvicorn
+requests
