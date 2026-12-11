@@ -228,3 +228,21 @@ data/
 *.csv
 
 # Elastic / Docker volumes (add when created)
+# WARDEN local secrets and generated files
+.DS_Store
+.env.*
+!.env.example
+/filebeat.yml
+/wazuh-docker/.env
+/wazuh-docker/single-node/config/wazuh_dashboard/wazuh.yml
+*.key
+*.pem
+/wazuh-docker/single-node/config/wazuh_indexer_ssl_certs/
+sensors/suricata/rules/suricata.rules
+sensors/**/logs/
+sensors/**/logs-json/
+sensors/**/logs-json.before-retest/
+sensors/**/demo-output/
+*.tmp
+*.backup
+*.bak
