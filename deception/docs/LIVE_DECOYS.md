@@ -30,8 +30,8 @@ How Cowrie picks a location:
 
 ## Turning it On or Off
 
-- **Default:** **ON** whenever WARDEN is in `enhanced` mode, and automatically **OFF** in `baseline` mode.
-- **From the Dashboard:** Open **http://127.0.0.1:8010/**, go to **05 Adaptive Control → Environment & decisions**, and click the **Live unvisited-path drops** switch (`On` / `Off`).
+- **Default:** **ON** whenever WARDEN is in `enhanced` (`ADAPTIVE`) mode, and automatically **OFF** in `baseline` (`OFF`) and `static` (`STATIC`) modes.
+- **From the Dashboard:** Open **http://127.0.0.1:8010/**, ensure the top mode slider is on **ADAPTIVE**, then go to **05 Adaptive Control → Environment & decisions** and click the **Live decoy drops** switch (`On` / `Off`).
 - **From the API:** Send an authenticated `POST /engine/mode` request (omitting `mode` keeps the current mode untouched):
   ```powershell
   $key = (Get-Content .\data\api.key).Trim()
@@ -71,13 +71,13 @@ cat /etc/shadow
 ls /var/backups
 # Output includes: nightly_db.env
 
-# Step C: Read the bait file (triggers READ CONFIRMED alert + raises risk to high-risk!)
+# Step C: Read the bait file (triggers READ CONFIRMED alert + fast-tracks to high-risk!)
 cat /var/backups/nightly_db.env
-# Output:
+# Output (credentials are uniquely watermarked per session):
 #   # WARDEN FICTIONAL LAB ONLY
 #   DB_HOST=192.0.2.85
-#   DB_USER=fictional_archive
-#   DB_PASSWORD=INERT-DECOY-ONLY
+#   DB_USER=fictional_archive_<6hex>
+#   DB_PASSWORD=FICTIONAL-ARC-<12HEX>
 # Wait ~1 second for WARDEN to escalate the session to high-risk
 
 # Step D: Because /var/backups was already visited, the high-risk bait lands in unvisited /srv/deploy
@@ -88,13 +88,15 @@ cat /srv/deploy/service_tokens.txt
 # Output:
 #   WARDEN FICTIONAL LAB ONLY
 #   Service host: 198.51.100.42
-#   Service token: FICTIONAL-NOT-VALID
+#   Service token: FICTIONAL-TOK-<12HEX>
 
 exit
 ```
 
+*(Bonus: if you try logging in or running a command like `mysql -u... -p...` using the watermarked credentials from `nightly_db.env` or `service_tokens.txt`, WARDEN fires a **`CREDENTIAL REUSED`** (`T1078`) alert linked back to this session without storing raw passwords!)*
+
 ### 4. What you see on the Dashboard (`http://127.0.0.1:8010/`)
-- **Session register:** Click your active/completed session — risk score climbs from `0` → `20` (`enhanced`) → `85+` (`high-risk`), while `ENVIRONMENT` still shows the initial `standard` persona snapshot (proving `/opt/warden` and hostname stayed consistent).
+- **Session register:** Click your active/completed session — risk score climbs from `0` → `20` (`enhanced`) → `45` (fast-tracked to `high-risk` on confirmed high-severity read) → `70` (`high-risk`), while `ENVIRONMENT` still shows the initial `standard` persona snapshot (proving `/opt/warden` and hostname stayed consistent).
 - **Session evidence → Live decoy drops:** Lists both mid-session drops with timestamps and exact chosen paths:
   - `/var/backups/nightly_db.env` (`enhanced`)
   - `/srv/deploy/service_tokens.txt` (`high-risk`)
@@ -121,4 +123,4 @@ Rules enforced at startup:
 
 - **No host impact:** Decoys live purely inside Cowrie's in-memory virtual filesystem (`A_REALFILE = None`); nothing is written to the Windows/Linux host and no attacker input is ever executed.
 - **Async timing (~0.3–0.6s):** Because WARDEN polls `cowrie.json` every `250ms` and refreshes Cowrie's control cache every `250ms` off the event loop, a fast single-line bot burst (`cat /etc/shadow; ls /var/backups; exit` sent all at once) may finish before the live drop activates. Interactive multi-step sessions catch the drops reliably, and next-connection adaptation still covers reconnects.
-- **Run automated verification:** From `deception/`, run `.\scripts\test.ps1` (includes 33 unit and replay tests in `tests/test_live_decoys.py`).
+- **Run automated verification:** From `deception/`, run `.\scripts\test.ps1` (151 total tests, including 36 live-decoy unit and replay tests in `tests/test_live_decoys.py`).
